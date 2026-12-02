@@ -155,8 +155,30 @@ private:
         }
         if (changed && display_) {
             display_->SetRotated180(rotated);
+            SaveRotationNvs(rotated);
             ESP_LOGI(kTag, "IMU auto-rotated screen -> %d deg", rotated ? 180 : 0);
         }
+    }
+
+    static bool LoadRotationNvs(bool default_rot) {
+        nvs_handle_t h = 0;
+        if (nvs_open("hm_gw", NVS_READONLY, &h) != ESP_OK) {
+            return default_rot;
+        }
+        uint8_t val = default_rot ? 1 : 0;
+        nvs_get_u8(h, "rot_180", &val);
+        nvs_close(h);
+        return val != 0;
+    }
+
+    static void SaveRotationNvs(bool rotated) {
+        nvs_handle_t h = 0;
+        if (nvs_open("hm_gw", NVS_READWRITE, &h) != ESP_OK) {
+            return;
+        }
+        nvs_set_u8(h, "rot_180", rotated ? 1 : 0);
+        nvs_commit(h);
+        nvs_close(h);
     }
 
     void InitRotation() {
@@ -165,7 +187,7 @@ private:
         cfg.rotated180_when_positive = false;
         cfg.tilt_threshold_mg = 500;
         cfg.debounce_samples = 2;  // 2 x 500 ms = 1 s steady hold
-        cfg.default_rotated_180 = true;
+        cfg.default_rotated_180 = LoadRotationNvs(true);
 
         const bool imu_ok = imu_.Init(i2c_bus_);
         int16_t ax = 0, ay = 0, az = 0;

@@ -9,6 +9,7 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <fcntl.h>
 #include <lwip/netdb.h>
 #include <lwip/sockets.h>
 #include <sys/select.h>
@@ -191,11 +192,33 @@ bool NorthboundClient::ConnectAndRun(const std::string& host, uint16_t port) {
     lwip_setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tx_to, sizeof(tx_to));
 
     ESP_LOGI(kTag, "Connecting to hm-core %s:%u ...", host.c_str(), port);
-    if (lwip_connect(fd, reinterpret_cast<struct sockaddr*>(&dest), sizeof(dest)) != 0) {
-        ESP_LOGW(kTag, "TCP connect to %s:%u failed (errno=%d)", host.c_str(), port, errno);
-        lwip_close(fd);
-        return false;
+    // Bounded 5 s non-blocking connect so unreachable LAN IPs never stall 75 s.
+    const int orig_flags = lwip_fcntl(fd, F_GETFL, 0);
+    lwip_fcntl(fd, F_SETFL, orig_flags | O_NONBLOCK);
+    int rc = lwip_connect(fd, reinterpret_cast<struct sockaddr*>(&dest), sizeof(dest));
+    if (rc != 0) {
+        if (errno != EINPROGRESS) {
+            ESP_LOGW(kTag, "TCP connect to %s:%u failed (errno=%d)", host.c_str(), port, errno);
+            lwip_close(fd);
+            return false;
+        }
+        fd_set wfds;
+        FD_ZERO(&wfds);
+        FD_SET(fd, &wfds);
+        struct timeval ctv = {};
+        ctv.tv_sec = 5;
+        const int sel = lwip_select(fd + 1, nullptr, &wfds, nullptr, &ctv);
+        int so_err = 0;
+        socklen_t so_len = sizeof(so_err);
+        if (sel <= 0 || lwip_getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &so_len) != 0 ||
+            so_err != 0) {
+            ESP_LOGW(kTag, "TCP connect to %s:%u timed out/failed (sel=%d err=%d)",
+                     host.c_str(), port, sel, so_err);
+            lwip_close(fd);
+            return false;
+        }
     }
+    lwip_fcntl(fd, F_SETFL, orig_flags);
 
     {
         std::lock_guard<std::mutex> lock(tx_mutex_);

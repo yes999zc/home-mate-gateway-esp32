@@ -108,6 +108,7 @@ private:
     std::atomic<bool> full_duplex_{false};
     std::atomic<bool> mic_streaming_{false};
     std::atomic<bool> playing_live_{false};
+    std::atomic<bool> echo_gate_reset_pending_{false};
     std::atomic<EchoHealthState> last_echo_health_{EchoHealthState::kIdle};
     std::atomic<uint64_t> echo_degraded_ms_{0};
     std::atomic<uint32_t> uplink_chunks_{0};

@@ -187,8 +187,9 @@ void WifiProvisioning::WifiEventHandler(void* arg, esp_event_base_t base, int32_
             if (n <= kMaxStaRetries || was) {
                 esp_wifi_connect();
             } else {
-                ESP_LOGW(kTag, "STA failed after %d retries; opening SoftAP setup portal", n);
-                self->EnterConfigPortal();
+                ESP_LOGW(kTag, "STA failed after %d retries; scheduling SoftAP setup portal", n);
+                // Defer esp_wifi_stop() / httpd_start() off the default event loop task.
+                self->portal_requested_.store(true, std::memory_order_release);
             }
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
@@ -243,6 +244,12 @@ bool WifiProvisioning::StartStaOrPortal(const GatewaySettings& cfg,
     ESP_ERROR_CHECK(esp_wifi_start());
     ESP_LOGI(kTag, "Connecting Wi-Fi STA to '%s'...", cfg.wifi_ssid.c_str());
     return true;
+}
+
+void WifiProvisioning::PollPendingPortal() {
+    if (portal_requested_.exchange(false, std::memory_order_acq_rel)) {
+        EnterConfigPortal();
+    }
 }
 
 void WifiProvisioning::EnterConfigPortal() {

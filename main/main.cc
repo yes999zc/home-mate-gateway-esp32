@@ -8,6 +8,7 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
 #include <freertos/task.h>
 #include <memory>
 #include <nvs_flash.h>
@@ -59,11 +60,15 @@ public:
         srmodel_list_t* sr_models = assets_.LoadSrModels();
 
         board_ = hm::CreateSelectedBoard();
+        action_queue_ = xQueueCreate(16, sizeof(UiActionEvent));
         hm::BoardCallbacks bcb;
-        bcb.on_action_press = [this]() { HandleActionPress(); };
-        bcb.on_mute_toggle = [this]() { HandleLocalMuteToggle(); };
-        bcb.on_volume_step = [this](int delta) { HandleLocalVolumeStep(delta); };
-        bcb.on_factory_reset = []() { hm::PerformFactoryResetAndReboot(); };
+        // Never block esp_timer or LVGL callbacks with DisplayLockGuard/TCP/I2S/NVS:
+        // enqueue every button/touch action for execution on the app main task.
+        bcb.on_action_press = [this]() { EnqueueAction(UiActionKind::kActionPress, 0); };
+        bcb.on_mute_toggle = [this]() { EnqueueAction(UiActionKind::kMuteToggle, 0); };
+        bcb.on_volume_step = [this](int delta) { EnqueueAction(UiActionKind::kVolumeStep, delta); };
+        bcb.on_brightness_cycle = [this]() { EnqueueAction(UiActionKind::kBrightnessCycle, 0); };
+        bcb.on_factory_reset = [this]() { EnqueueAction(UiActionKind::kFactoryReset, 0); };
         board_->Init(std::move(bcb));
 
         if (auto* disp = board_->GetDisplay(); disp != nullptr) {
@@ -132,25 +137,72 @@ public:
 
         xTaskCreatePinnedToCore(NorthboundTaskEntry, "hm_nb", 8192, this, 4, nullptr, 0);
 
-        // Main loop: push 1 Hz telemetry snapshots to DisplayInterface.
+        // Main loop: process queued button/touch actions immediately (off esp_timer & LVGL)
+        // and push 1 Hz telemetry snapshots to DisplayInterface.
+        int64_t last_tel_ms = 0;
         while (true) {
-            if (auto* disp = board_->GetDisplay(); disp != nullptr) {
-                hm::DisplayTelemetry tel;
-                tel.wifi_rssi = wifi_.GetRssi();
-                tel.free_sram_kb =
-                    static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
-                tel.uplink_chunks = audio_->UplinkChunkCount();
-                tel.playback_chunks = audio_->PlaybackChunkCount();
-                tel.volume_pct =
-                    board_->GetAudioCodec() ? board_->GetAudioCodec()->OutputVolume() : 65;
-                tel.full_duplex = audio_->IsFullDuplex();
-                disp->SetTelemetry(tel);
+            UiActionEvent ev = {};
+            if (action_queue_ != nullptr &&
+                xQueueReceive(action_queue_, &ev, pdMS_TO_TICKS(250)) == pdTRUE) {
+                switch (ev.kind) {
+                    case UiActionKind::kActionPress:
+                        HandleActionPress();
+                        break;
+                    case UiActionKind::kMuteToggle:
+                        HandleLocalMuteToggle();
+                        break;
+                    case UiActionKind::kVolumeStep:
+                        HandleLocalVolumeStep(ev.arg);
+                        break;
+                    case UiActionKind::kBrightnessCycle:
+                        board_->CycleBrightness();
+                        break;
+                    case UiActionKind::kFactoryReset:
+                        hm::PerformFactoryResetAndReboot();
+                        break;
+                }
             }
-            vTaskDelay(pdMS_TO_TICKS(1000));
+            wifi_.PollPendingPortal();
+
+            const int64_t now_ms = esp_timer_get_time() / 1000;
+            if (now_ms - last_tel_ms >= 1000) {
+                last_tel_ms = now_ms;
+                if (auto* disp = board_->GetDisplay(); disp != nullptr) {
+                    hm::DisplayTelemetry tel;
+                    tel.wifi_rssi = wifi_.GetRssi();
+                    tel.free_sram_kb =
+                        static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+                    tel.uplink_chunks = audio_->UplinkChunkCount();
+                    tel.playback_chunks = audio_->PlaybackChunkCount();
+                    tel.volume_pct =
+                        board_->GetAudioCodec() ? board_->GetAudioCodec()->OutputVolume() : 65;
+                    tel.full_duplex = audio_->IsFullDuplex();
+                    disp->SetTelemetry(tel);
+                }
+            }
         }
     }
 
 private:
+    enum class UiActionKind : uint8_t {
+        kActionPress = 0,
+        kMuteToggle,
+        kVolumeStep,
+        kBrightnessCycle,
+        kFactoryReset,
+    };
+
+    struct UiActionEvent {
+        UiActionKind kind;
+        int arg;
+    };
+
+    void EnqueueAction(UiActionKind kind, int arg) {
+        if (action_queue_ == nullptr) return;
+        UiActionEvent ev{kind, arg};
+        xQueueSend(action_queue_, &ev, 0);
+    }
+
     static void NorthboundTaskEntry(void* arg) {
         static_cast<GatewayApp*>(arg)->RunNorthboundLoop();
         vTaskDelete(nullptr);
@@ -171,8 +223,9 @@ private:
         hm::DuplexState ds;
         const bool can_full = board_->SupportsFullDuplex();
         const bool is_full = audio_ && audio_->IsFullDuplex();
+        const bool req_full = requested_full_duplex_.load(std::memory_order_acquire);
         ds.capability = can_full ? "full" : "half";
-        ds.requested = is_full ? "full" : "half";
+        ds.requested = req_full ? "full" : "half";
         ds.negotiated = is_full ? "full" : "half";
         ds.effective = is_full ? "full" : "half";
         return ds;
@@ -315,7 +368,10 @@ private:
 
             case hm::CoreFrameType::kVolumeSet: {
                 auto* codec = board_->GetAudioCodec();
-                int pct = static_cast<int>(std::lround(std::clamp(f.volume_value, 0.0, 1.0) * 100.0));
+                const double linear = (f.volume_unit == "percent")
+                                          ? (f.volume_value / 100.0)
+                                          : f.volume_value;
+                int pct = static_cast<int>(std::lround(std::clamp(linear, 0.0, 1.0) * 100.0));
                 if (codec != nullptr) {
                     codec->SetOutputVolume(pct);
                     pct = codec->OutputVolume();
@@ -336,6 +392,7 @@ private:
 
             case hm::CoreFrameType::kModeSet: {
                 const bool want_full = (f.duplex_requested == "full");
+                requested_full_duplex_.store(want_full, std::memory_order_release);
                 const bool grant_full = want_full && board_->SupportsFullDuplex();
                 audio_->SetFullDuplex(grant_full);
                 if (grant_full) {
@@ -360,9 +417,16 @@ private:
                 if (disp) disp->SetAssistantState(f.assistant_state);
                 break;
 
-            case hm::CoreFrameType::kTimeSet:
+            case hm::CoreFrameType::kTimeSet: {
+                if (f.ts_ms > 0) {
+                    struct timeval tv = {};
+                    tv.tv_sec = static_cast<time_t>(f.ts_ms / 1000ULL);
+                    tv.tv_usec = static_cast<suseconds_t>((f.ts_ms % 1000ULL) * 1000ULL);
+                    settimeofday(&tv, nullptr);
+                }
                 if (disp) disp->SetTimeMs(f.ts_ms);
                 break;
+            }
 
             case hm::CoreFrameType::kDisplayImage: {
                 if (disp && disp->SupportsDisplayImage()) {
@@ -425,6 +489,7 @@ private:
                 UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kNet, "CORE", "已连接 Core");
             };
             cbs.on_disconnected = [this](const std::string& reason) {
+                requested_full_duplex_.store(false, std::memory_order_release);
                 audio_->ResetOnDisconnect();
                 UpdateLinkVisual();
                 UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
@@ -453,6 +518,8 @@ private:
     hm::NorthboundClient client_;
     hm::GatewaySettings settings_;
     std::string device_id_;
+    QueueHandle_t action_queue_ = nullptr;
+    std::atomic<bool> requested_full_duplex_{false};
     std::atomic<bool> core_discovered_{false};
     std::atomic<uint64_t> wake_detections_{0};
 };

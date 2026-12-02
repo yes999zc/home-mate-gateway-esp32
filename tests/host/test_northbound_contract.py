@@ -161,11 +161,35 @@ int main() {
     vr = hm::ValidateDisplayImage(jpg0.data(), jpg0.size());
     assert(!vr.ok);
 
+    // Malformed JPEG with stuffed 0xFF 0x00 before SOS rejected
+    jpg0[15] = 0xC0;
+    std::vector<uint8_t> jpg_stuffed = {0xFF, 0xD8, 0xFF, 0x00, 0x00, 0x04, 0x11, 0x22};
+    jpg_stuffed.insert(jpg_stuffed.end(), jpg0.begin() + 2, jpg0.end());
+    assert(!hm::ValidateDisplayImage(jpg_stuffed.data(), jpg_stuffed.size()).ok);
+
     // >512 KiB rejected
     std::vector<uint8_t> huge(512 * 1024 + 1, 0);
     std::memcpy(huge.data(), jpg0.data(), jpg0.size());
-    huge[15] = 0xC0;
     assert(!hm::ValidateDisplayImage(huge.data(), huge.size()).ok);
+
+    // 8. Additional GatewayFrame builders round-trip checks
+    for (const auto& line : {
+             hm::EncodeDeviceStatusFrame("esp32s3-aabbcc", true, "registered", &dev),
+             hm::EncodeVolumeReceiptFrame("V-1", "esp32s3-aabbcc", 0.65),
+             hm::EncodeKwsReportFrame("esp32s3-aabbcc", "running", "esp_sr_wakenet9", 3, 0),
+             hm::EncodeEchoHealthFrame("esp32s3-aabbcc", "healthy", 0),
+             hm::EncodeMicReportFrame("esp32s3-aabbcc", true),
+             hm::EncodeWakeFrame("esp32s3-aabbcc", 1234, 9),
+             hm::EncodeButtonFrame("esp32s3-aabbcc", 1235, 10, "action_press"),
+             hm::EncodePlayReceiptFrame("P-1", "device_confirmed", 1236),
+             hm::EncodePlayFinishedFrame("esp32s3-aabbcc", "P-1", 2500, 1237),
+             hm::EncodeStopReceiptFrame("P-1", "device_confirmed", 1200),
+             hm::EncodeProtocolErrorFrame("version_mismatch"),
+         }) {
+        cJSON* obj = cJSON_Parse(line.c_str());
+        assert(obj != nullptr && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(obj, "type")));
+        cJSON_Delete(obj);
+    }
 
     std::cout << "test_northbound_contract: ALL PASSED\n";
     return 0;
@@ -224,6 +248,22 @@ def main() -> int:
             "-o", str(binary),
         ], check=True)
         subprocess.run([str(binary)], check=True)
+
+        # Verify assets/build_assets.py packs unsigned 16-bit checksum matching
+        # Xtensa esp_mmap_assets / AssetsPartition::CalcChecksum16 (bytes >= 0x80).
+        import struct
+        sample_font = tmp_p / "font_test.bin"
+        sample_font.write_bytes(bytes([0x80, 0xFF, 0xFE, 0x01, 0x7F, 0xAA, 0x55]))
+        out_assets = tmp_p / "assets.bin"
+        subprocess.run(
+            [sys.executable, str(ROOT / "assets/build_assets.py"), "-o", str(out_assets), "--font", str(sample_font)],
+            check=True,
+        )
+        raw_assets = out_assets.read_bytes()
+        nfiles, stored_sum, body_len = struct.unpack("<III", raw_assets[:12])
+        assert nfiles == 2, f"unexpected nfiles {nfiles}"
+        assert body_len == len(raw_assets) - 12
+        assert stored_sum == (sum(raw_assets[12:]) & 0xFFFF), "assets checksum must be unsigned 16-bit sum"
     return 0
 
 

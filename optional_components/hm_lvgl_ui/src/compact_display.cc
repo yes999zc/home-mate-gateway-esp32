@@ -7,6 +7,7 @@
 #include <cstring>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <src/misc/cache/instance/lv_image_cache.h>
 
 #include "cbin_font.h"
 #include "protocol/image_validator.h"
@@ -244,18 +245,25 @@ bool CompactDisplay::ShowDisplayImage(const uint8_t* data, size_t len, uint32_t 
 
     std::memset(&media_dsc_, 0, sizeof(media_dsc_));
     media_dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
+    media_dsc_.header.cf = LV_COLOR_FORMAT_RAW;
+    media_dsc_.header.w = meta.width;
+    media_dsc_.header.h = meta.height;
     media_dsc_.data = buf;
     media_dsc_.data_size = static_cast<uint32_t>(len);
-    if (lv_image_decoder_get_info(&media_dsc_, &media_dsc_.header) != LV_RESULT_OK ||
-        media_dsc_.header.w == 0 || media_dsc_.header.h == 0) {
+
+    lv_image_header_t probed = {};
+    if (lv_image_decoder_get_info(&media_dsc_, &probed) != LV_RESULT_OK ||
+        probed.w == 0 || probed.h == 0 ||
+        probed.w > kDisplayImageMaxWidth ||
+        probed.h > kDisplayImageMaxHeight) {
         heap_caps_free(buf);
         std::memset(&media_dsc_, 0, sizeof(media_dsc_));
         return false;
     }
 
     media_buf_ = buf;
-    const int32_t sw = (panel_->width() * 256) / static_cast<int32_t>(media_dsc_.header.w);
-    const int32_t sh = (panel_->height() * 256) / static_cast<int32_t>(media_dsc_.header.h);
+    const int32_t sw = (panel_->width() * 256) / static_cast<int32_t>(probed.w);
+    const int32_t sh = (panel_->height() * 256) / static_cast<int32_t>(probed.h);
     lv_image_set_src(preview_img_, &media_dsc_);
     lv_image_set_scale(preview_img_, std::min(sw, sh));
     lv_obj_center(preview_img_);
@@ -280,6 +288,7 @@ void CompactDisplay::DismissMediaLocked() {
         media_timer_ = nullptr;
     }
     if (preview_img_ != nullptr) lv_image_set_src(preview_img_, nullptr);
+    lv_image_cache_drop(&media_dsc_);
     if (preview_overlay_ != nullptr) lv_obj_add_flag(preview_overlay_, LV_OBJ_FLAG_HIDDEN);
     if (media_buf_ != nullptr) {
         heap_caps_free(media_buf_);

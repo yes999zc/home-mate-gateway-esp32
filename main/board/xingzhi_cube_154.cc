@@ -96,6 +96,16 @@ public:
     AudioCodec* GetAudioCodec() override { return codec_.get(); }
     DisplayInterface* GetDisplay() override { return display_.get(); }
 
+    void CycleBrightness() override {
+        if (!panel_) return;
+        const int cur = panel_->Brightness();
+        const int next = (cur < 40) ? 65 : ((cur < 80) ? 100 : 30);
+        panel_->SetBrightness(next);
+        if (display_) {
+            display_->ShowNotification("亮度 " + std::to_string(next) + "%");
+        }
+    }
+
 private:
     void InitDisplay() {
         SpiLcdConfig lcd = {};
@@ -187,14 +197,8 @@ private:
                 vol_up_btn_, BUTTON_LONG_PRESS_START, nullptr,
                 [](void*, void* usr) {
                     auto* s = static_cast<XingzhiCube154Board*>(usr);
-                    if (s->panel_) {
-                        const int cur = s->panel_->Brightness();
-                        const int next = (cur < 40) ? 65 : ((cur < 80) ? 100 : 30);
-                        s->panel_->SetBrightness(next);
-                        if (s->display_) {
-                            s->display_->ShowNotification("亮度 " + std::to_string(next) + "%");
-                        }
-                    }
+                    // Defer off esp_timer task (zero DisplayLockGuard inside esp_timer).
+                    if (s->callbacks_.on_brightness_cycle) s->callbacks_.on_brightness_cycle();
                 },
                 this);
         }

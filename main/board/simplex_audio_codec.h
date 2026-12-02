@@ -8,6 +8,7 @@
 #include <driver/gpio.h>
 #include <driver/i2s_std.h>
 #include <mutex>
+#include <vector>
 
 #include "board/audio_codec.h"
 
@@ -46,6 +47,8 @@ private:
     i2s_chan_handle_t rx_handle_ = nullptr;
     std::mutex tx_mutex_;
     std::mutex rx_mutex_;
+    std::vector<int32_t> rx_raw_buf_;
+    std::vector<int32_t> tx_out_buf_;
 };
 
 }  // namespace hm

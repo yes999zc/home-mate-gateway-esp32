@@ -86,7 +86,8 @@ void AudioPipeline::SetMuted(bool muted) {
 void AudioPipeline::SetFullDuplex(bool full_duplex) {
     const bool prev = full_duplex_.exchange(full_duplex, std::memory_order_acq_rel);
     if (prev != full_duplex) {
-        echo_gate_.Reset();
+        // Defer DuplexEchoGate::Reset() onto the FetchTask thread (single owner, zero race).
+        echo_gate_reset_pending_.store(true, std::memory_order_release);
         UpdateWakeNetGate();
         ESP_LOGI(kTag, "AudioPipeline duplex mode -> %s", full_duplex ? "full" : "half");
     }
@@ -117,13 +118,35 @@ void AudioPipeline::EnqueueDecodedPcm(const std::string& task_id, const uint8_t*
     if (raw_bytes == nullptr || byte_len < 2) {
         return;
     }
-    // Strip 44-byte RIFF/WAVE header if Core sent a whole WAV in CoreFrame::Play.
+    // Strip RIFF/WAVE header cleanly by scanning for the "data" subchunk
+    // (handles extended WAVs with LIST/INFO/JUNK chunks before PCM data).
     size_t offset = 0;
-    if (byte_len >= 44 && std::memcmp(raw_bytes, "RIFF", 4) == 0 &&
+    size_t pcm_limit = byte_len;
+    if (byte_len >= 12 && std::memcmp(raw_bytes, "RIFF", 4) == 0 &&
         std::memcmp(raw_bytes + 8, "WAVE", 4) == 0) {
-        offset = 44;
+        size_t pos = 12;
+        bool found_data = false;
+        while (pos + 8 <= byte_len) {
+            uint32_t chunk_sz = 0;
+            std::memcpy(&chunk_sz, raw_bytes + pos + 4, 4);
+            if (std::memcmp(raw_bytes + pos, "data", 4) == 0) {
+                offset = pos + 8;
+                pcm_limit = std::min(byte_len, offset + static_cast<size_t>(chunk_sz));
+                found_data = true;
+                break;
+            }
+            const size_t step = 8 + static_cast<size_t>(chunk_sz) + (chunk_sz & 1U);
+            if (step < 8 || pos + step > byte_len) {
+                break;
+            }
+            pos += step;
+        }
+        if (!found_data && byte_len >= 44) {
+            offset = 44;
+        }
     }
-    const size_t pcm_bytes = (byte_len - offset) & ~static_cast<size_t>(1);
+    const size_t pcm_bytes =
+        (pcm_limit > offset) ? ((pcm_limit - offset) & ~static_cast<size_t>(1)) : 0;
     if (pcm_bytes == 0) {
         return;
     }
@@ -199,18 +222,22 @@ void AudioPipeline::PlayWholeAudio(const std::string& task_id, uint32_t sample_r
 
 void AudioPipeline::StopPlay(const std::string& task_id, bool flush) {
     uint64_t played_ms = 0;
+    bool matched = false;
     {
         std::lock_guard<std::mutex> lock(play_mutex_);
         if (task_id.empty() || active_task_id_ == task_id) {
+            matched = true;
             played_ms = (active_played_samples_ * 1000ULL) / 24000ULL;
             play_queue_.clear();
             active_task_id_.clear();
             active_played_samples_ = 0;
         }
     }
-    playing_live_.store(false, std::memory_order_release);
-    if (flush && codec_ != nullptr) {
-        codec_->FlushOutput();
+    if (matched) {
+        playing_live_.store(false, std::memory_order_release);
+        if (flush && codec_ != nullptr) {
+            codec_->FlushOutput();
+        }
     }
     if (!task_id.empty() && callbacks_.on_stop_receipt) {
         callbacks_.on_stop_receipt(task_id, played_ms);
@@ -311,9 +338,9 @@ void AudioPipeline::RunCaptureLoop() {
             }
         } else if (mic_streaming_.load(std::memory_order_acquire) &&
                    !muted_.load(std::memory_order_acquire)) {
-            // Direct fallback without AFE (extract MIC channel).
-            for (int i = 0; i < frames; ++i) {
-                fallback_block.push_back(raw_buf[static_cast<size_t>(i * in_ch)]);
+            // Direct fallback without AFE (ensure 16 kHz mono matches AudioChunk header).
+            auto emit_sample = [&](int16_t s) {
+                fallback_block.push_back(s);
                 if (fallback_block.size() >= kUplinkBlockSamples) {
                     if (callbacks_.on_audio_chunk) {
                         callbacks_.on_audio_chunk(fallback_block.data(), kUplinkBlockSamples,
@@ -321,6 +348,17 @@ void AudioPipeline::RunCaptureLoop() {
                     }
                     uplink_chunks_.fetch_add(1, std::memory_order_relaxed);
                     fallback_block.clear();
+                }
+            };
+            if (in_rate == 24000 && in_ch == 2) {
+                feed_buf.clear();
+                downsampler.Process(raw_buf.data(), static_cast<size_t>(frames), &feed_buf);
+                for (size_t i = 0; i + 1 < feed_buf.size(); i += 2) {
+                    emit_sample(feed_buf[i]);
+                }
+            } else {
+                for (int i = 0; i < frames; ++i) {
+                    emit_sample(raw_buf[static_cast<size_t>(i * in_ch)]);
                 }
             }
         }
@@ -376,6 +414,11 @@ void AudioPipeline::RunFetchLoop() {
         ++subframes;
 
         while (block_pcm.size() >= kUplinkBlockSamples) {
+            if (echo_gate_reset_pending_.exchange(false, std::memory_order_acq_rel)) {
+                echo_gate_.Reset();
+                last_echo_health_.store(EchoHealthState::kIdle, std::memory_order_release);
+                echo_degraded_ms_.store(0, std::memory_order_relaxed);
+            }
             const bool is_full = full_duplex_.load(std::memory_order_acquire);
             std::optional<bool> echo_gated_field = std::nullopt;
 
@@ -456,9 +499,11 @@ void AudioPipeline::RunPlaybackLoop() {
                     should_notify = true;
                 }
             }
-            playing_live_.store(false, std::memory_order_release);
-            if (should_notify && callbacks_.on_play_finished) {
-                callbacks_.on_play_finished(block.task_id, played_ms);
+            if (should_notify) {
+                playing_live_.store(false, std::memory_order_release);
+                if (callbacks_.on_play_finished) {
+                    callbacks_.on_play_finished(block.task_id, played_ms);
+                }
             }
             continue;
         }

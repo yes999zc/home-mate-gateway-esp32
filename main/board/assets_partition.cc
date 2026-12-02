@@ -23,9 +23,10 @@ struct MmapAssetsTable {
 };
 
 uint32_t CalcChecksum16(const uint8_t* data, uint32_t len) {
+    // Matches esp_mmap_assets / Xtensa GCC (where `char` is unsigned 0..255).
     uint32_t sum = 0;
     for (uint32_t i = 0; i < len; ++i) {
-        sum += static_cast<int8_t>(data[i]);
+        sum += data[i];
     }
     return sum & 0xFFFF;
 }

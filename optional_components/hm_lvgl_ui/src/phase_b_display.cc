@@ -11,6 +11,7 @@
 #include <ctime>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <src/misc/cache/instance/lv_image_cache.h>
 #include <sys/time.h>
 
 #include "cbin_font.h"
@@ -671,12 +672,20 @@ bool PhaseBDisplay::ShowDisplayImage(const uint8_t* data, size_t len, uint32_t d
 
     std::memset(&media_dsc_, 0, sizeof(media_dsc_));
     media_dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
+    media_dsc_.header.cf = LV_COLOR_FORMAT_RAW;
+    media_dsc_.header.w = meta.width;
+    media_dsc_.header.h = meta.height;
     media_dsc_.data = buf;
     media_dsc_.data_size = static_cast<uint32_t>(len);
-    if (lv_image_decoder_get_info(&media_dsc_, &media_dsc_.header) != LV_RESULT_OK ||
-        media_dsc_.header.w == 0 || media_dsc_.header.h == 0 ||
-        media_dsc_.header.w > kDisplayImageMaxWidth ||
-        media_dsc_.header.h > kDisplayImageMaxHeight) {
+
+    // Probe into a SEPARATE header struct: lv_image_decoder_get_info() zeroes its
+    // `header` out-param before calling decoder info_cb, so aliasing &media_dsc_.header
+    // would wipe magic/w/h before lv_tjpgd reads img_dsc->header.w/h!
+    lv_image_header_t probed = {};
+    if (lv_image_decoder_get_info(&media_dsc_, &probed) != LV_RESULT_OK ||
+        probed.w == 0 || probed.h == 0 ||
+        probed.w > kDisplayImageMaxWidth ||
+        probed.h > kDisplayImageMaxHeight) {
         ESP_LOGW(kTag, "LVGL image decoder rejected DisplayImage");
         heap_caps_free(buf);
         std::memset(&media_dsc_, 0, sizeof(media_dsc_));
@@ -686,8 +695,8 @@ bool PhaseBDisplay::ShowDisplayImage(const uint8_t* data, size_t len, uint32_t d
     media_buf_ = buf;
     media_active_ = true;
 
-    const int32_t sw = (LV_HOR_RES * 256) / static_cast<int32_t>(media_dsc_.header.w);
-    const int32_t sh = (LV_VER_RES * 256) / static_cast<int32_t>(media_dsc_.header.h);
+    const int32_t sw = (LV_HOR_RES * 256) / static_cast<int32_t>(probed.w);
+    const int32_t sh = (LV_VER_RES * 256) / static_cast<int32_t>(probed.h);
     lv_image_set_src(preview_img_, &media_dsc_);
     lv_image_set_scale(preview_img_, std::min(sw, sh));  // contain without cropping
     lv_obj_center(preview_img_);
@@ -720,6 +729,9 @@ void PhaseBDisplay::DismissMediaLocked() {
     if (preview_img_ != nullptr) {
         lv_image_set_src(preview_img_, nullptr);
     }
+    // Drop decoded bitmap from LVGL cache immediately so PSRAM is reclaimed and
+    // reusing &media_dsc_ for the next DisplayImage never serves stale pixels.
+    lv_image_cache_drop(&media_dsc_);
     if (preview_overlay_ != nullptr) {
         lv_obj_add_flag(preview_overlay_, LV_OBJ_FLAG_HIDDEN);
     }

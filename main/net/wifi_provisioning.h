@@ -38,6 +38,10 @@ public:
     // Explicitly switch into SoftAP provisioning mode (e.g. triggered from BOOT key).
     void EnterConfigPortal();
 
+    // Invoked periodically from the main task (outside sys_evt) to start SoftAP
+    // if STA retries were exhausted.
+    void PollPendingPortal();
+
     bool IsConnected() const { return connected_.load(std::memory_order_acquire); }
     int GetRssi() const;
     std::string GetConnectedSsid() const;
@@ -54,6 +58,7 @@ private:
     std::atomic<bool> initialized_{false};
     std::atomic<bool> connected_{false};
     std::atomic<bool> portal_active_{false};
+    std::atomic<bool> portal_requested_{false};
     std::atomic<int> retry_count_{0};
     httpd_handle_t httpd_ = nullptr;
     std::function<void(bool)> on_link_changed_;

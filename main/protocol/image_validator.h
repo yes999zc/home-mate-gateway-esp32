@@ -91,6 +91,10 @@ inline ValidatedImage ValidateDisplayImage(const uint8_t* data, size_t len,
                 break;
             }
             const uint8_t marker = data[i++];
+            if (marker == 0x00) {
+                res.error = "unexpected stuffed byte 0xFF 0x00 before SOS";
+                return res;
+            }
             if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) {
                 continue;
             }

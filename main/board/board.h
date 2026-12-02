@@ -16,10 +16,11 @@
 namespace hm {
 
 struct BoardCallbacks {
-    std::function<void()> on_action_press;    // BOOT short press / screen tap
-    std::function<void()> on_mute_toggle;     // Touch mute / VOL- long press
-    std::function<void(int)> on_volume_step;  // CubeBox VOL+/VOL- short press (+10 / -10)
-    std::function<void()> on_factory_reset;   // BOOT 3 s long press
+    std::function<void()> on_action_press;      // BOOT short press / screen tap
+    std::function<void()> on_mute_toggle;       // Touch mute / VOL- long press
+    std::function<void(int)> on_volume_step;    // CubeBox VOL+/VOL- short press (+10 / -10)
+    std::function<void()> on_brightness_cycle;  // CubeBox VOL+ 1.5 s long press
+    std::function<void()> on_factory_reset;     // BOOT 3 s long press
 };
 
 class Board {
@@ -35,6 +36,9 @@ public:
 
     virtual AudioCodec* GetAudioCodec() = 0;
     virtual DisplayInterface* GetDisplay() = 0;
+
+    // Optional board-level brightness cycling (invoked safely on app main task).
+    virtual void CycleBrightness() {}
 };
 
 // Factory instantiating the board selected via Kconfig (boards/*.defaults).

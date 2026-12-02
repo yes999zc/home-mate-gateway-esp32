@@ -42,8 +42,9 @@ def pack_assets(output_path: str, font_path: str | None, srmodels_path: str | No
         offset += 2 + len(data)
 
     body = bytes(table) + bytes(payload)
-    # Signed-byte sum masked to 16 bits, matching AssetsPartition::CalcChecksum16.
-    checksum = sum((b - 256 if b >= 128 else b) for b in body) & 0xFFFF
+    # Unsigned-byte sum masked to 16 bits, matching esp_mmap_assets and Xtensa
+    # AssetsPartition::CalcChecksum16 (char is unsigned on xtensa-esp32s3-elf).
+    checksum = sum(body) & 0xFFFF
     header = struct.pack("<III", len(files), checksum, len(body))
 
     with open(output_path, "wb") as out:

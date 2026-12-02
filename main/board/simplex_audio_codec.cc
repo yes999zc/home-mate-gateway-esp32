@@ -102,19 +102,20 @@ void SimplexAudioCodec::EnableOutput(bool enable) {
 }
 
 int SimplexAudioCodec::Read(int16_t* dest, int samples) {
+    std::lock_guard<std::mutex> lock(rx_mutex_);
     if (!input_enabled_.load(std::memory_order_acquire) || dest == nullptr || samples <= 0) {
         return 0;
     }
-    std::vector<int32_t> raw(static_cast<size_t>(samples));
+    rx_raw_buf_.resize(static_cast<size_t>(samples));
     size_t bytes_read = 0;
-    const esp_err_t err =
-        i2s_channel_read(rx_handle_, raw.data(), raw.size() * sizeof(int32_t), &bytes_read, 200);
+    const esp_err_t err = i2s_channel_read(rx_handle_, rx_raw_buf_.data(),
+                                           rx_raw_buf_.size() * sizeof(int32_t), &bytes_read, 200);
     if (err != ESP_OK || bytes_read == 0) {
         return 0;
     }
     const int n = static_cast<int>(bytes_read / sizeof(int32_t));
     for (int i = 0; i < n; ++i) {
-        const int32_t v = raw[i] >> 12;
+        const int32_t v = rx_raw_buf_[i] >> 12;
         dest[i] = static_cast<int16_t>(std::clamp<int32_t>(v, -INT16_MAX, INT16_MAX));
     }
     return n;
@@ -125,16 +126,17 @@ int SimplexAudioCodec::Write(const int16_t* data, int samples) {
     if (!output_enabled_.load(std::memory_order_acquire) || data == nullptr || samples <= 0) {
         return 0;
     }
-    std::vector<int32_t> out(static_cast<size_t>(samples));
+    tx_out_buf_.resize(static_cast<size_t>(samples));
     const double norm = static_cast<double>(OutputVolume()) / 100.0;
     const int32_t factor = static_cast<int32_t>(norm * norm * 65536.0);
     for (int i = 0; i < samples; ++i) {
         const int64_t scaled = static_cast<int64_t>(data[i]) * factor;
-        out[i] = static_cast<int32_t>(
+        tx_out_buf_[i] = static_cast<int32_t>(
             std::clamp<int64_t>(scaled, INT32_MIN, INT32_MAX));
     }
     size_t bytes_written = 0;
-    const esp_err_t err = i2s_channel_write(tx_handle_, out.data(), out.size() * sizeof(int32_t),
+    const esp_err_t err = i2s_channel_write(tx_handle_, tx_out_buf_.data(),
+                                            tx_out_buf_.size() * sizeof(int32_t),
                                             &bytes_written, 200);
     if (err != ESP_OK) {
         return 0;
