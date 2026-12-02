@@ -3,6 +3,8 @@
 
 #include "net/wifi_provisioning.h"
 
+#include "net/provisioning_parse.h"
+
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -37,64 +39,6 @@ std::string ReadNvsString(nvs_handle_t h, const char* key, const char* def = "")
         out.pop_back();
     }
     return out;
-}
-
-std::string UrlDecode(const std::string& in) {
-    std::string out;
-    out.reserve(in.size());
-    for (size_t i = 0; i < in.size(); ++i) {
-        if (in[i] == '+') {
-            out.push_back(' ');
-        } else if (in[i] == '%' && i + 2 < in.size() &&
-                   std::isxdigit(static_cast<unsigned char>(in[i + 1])) &&
-                   std::isxdigit(static_cast<unsigned char>(in[i + 2]))) {
-            char hex[3] = {in[i + 1], in[i + 2], '\0'};
-            const long byte = std::strtol(hex, nullptr, 16);
-            // Strip embedded NUL bytes so C-string NVS/Wi-Fi APIs never truncate silently.
-            if (byte > 0 && byte <= 0xFF) {
-                out.push_back(static_cast<char>(byte));
-            }
-            i += 2;
-        } else if (in[i] != '\0') {
-            out.push_back(in[i]);
-        }
-    }
-    return out;
-}
-
-bool ParsePortString(const std::string& raw, uint16_t* out_port) {
-    if (raw.empty() || out_port == nullptr || raw.size() > 5) {
-        return false;
-    }
-    uint32_t value = 0;
-    for (char c : raw) {
-        if (!std::isdigit(static_cast<unsigned char>(c))) {
-            return false;
-        }
-        value = value * 10U + static_cast<uint32_t>(c - '0');
-        if (value > 65535U) {
-            return false;
-        }
-    }
-    if (value == 0U) {
-        return false;
-    }
-    *out_port = static_cast<uint16_t>(value);
-    return true;
-}
-
-std::string ParseFormField(const std::string& body, const std::string& key) {
-    const std::string prefix = key + "=";
-    size_t pos = 0;
-    while (pos < body.size()) {
-        size_t amp = body.find('&', pos);
-        if (amp == std::string::npos) amp = body.size();
-        if (body.compare(pos, prefix.size(), prefix) == 0) {
-            return UrlDecode(body.substr(pos + prefix.size(), amp - pos - prefix.size()));
-        }
-        pos = amp + 1;
-    }
-    return {};
 }
 
 constexpr const char* kPortalHtml =
@@ -452,17 +396,10 @@ esp_err_t WifiProvisioning::PortalPostHandler(httpd_req_t* req) {
         next.wake_keyword = wk;
     }
 
-    if (next.wifi_ssid.empty() || next.wifi_ssid.size() > 32) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "SSID must be 1..32 bytes");
-        return ESP_OK;
-    }
-    if (next.wifi_psk.size() > 64) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Wi-Fi password exceeds 64 bytes");
-        return ESP_OK;
-    }
-    if (next.core_host.size() > 128 || next.auth_token.size() > 256 ||
-        next.wake_keyword.size() > 64) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Provisioning field exceeds max length");
+    if (const char* err = ValidateProvisioningFields(next.wifi_ssid, next.wifi_psk, next.core_host,
+                                                     next.auth_token, next.wake_keyword);
+        err != nullptr) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, err);
         return ESP_OK;
     }
     self->SaveSettings(next);
