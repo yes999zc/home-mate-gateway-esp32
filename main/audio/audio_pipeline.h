@@ -38,7 +38,6 @@ public:
         std::function<void(const std::string& task_id, uint64_t played_ms)> on_play_finished;
         std::function<void(const std::string& task_id, uint64_t played_ms)> on_stop_receipt;
         std::function<void(EchoHealthState health, uint64_t degraded_ms)> on_echo_health_changed;
-        std::function<void(const std::string& keyword, uint64_t latency_ms)> on_local_exit_flushed;
     };
 
     AudioPipeline(AudioCodec* codec, srmodel_list_t* models, bool confirm_double_talk,
@@ -65,10 +64,6 @@ public:
     void PlayWholeAudio(const std::string& task_id, uint32_t sample_rate, uint16_t channels,
                         const std::string& audio_b64);
     void StopPlay(const std::string& task_id, bool flush);
-
-    // Local exit: flushes DAC hardware immediately and fires on_local_exit_flushed
-    // STRICTLY BEFORE caller emits GatewayFrame::Keyword.
-    void LocalExitFlush(const std::string& keyword);
 
     // Full teardown on TCP disconnect/EOF (clears all queued playback without hanging).
     void ResetOnDisconnect();

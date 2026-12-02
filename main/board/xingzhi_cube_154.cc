@@ -96,6 +96,10 @@ public:
     AudioCodec* GetAudioCodec() override { return codec_.get(); }
     DisplayInterface* GetDisplay() override { return display_.get(); }
 
+    bool HasBattery() const override { return power_ != nullptr; }
+    uint8_t GetBatteryLevel() const override { return power_ ? power_->GetBatteryLevel() : 0; }
+    bool IsCharging() const override { return power_ && power_->IsCharging(); }
+
     void CycleBrightness() override {
         if (!panel_) return;
         const int cur = panel_->Brightness();

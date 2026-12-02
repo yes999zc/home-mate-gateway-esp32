@@ -78,6 +78,11 @@ public:
     AudioCodec* GetAudioCodec() override { return codec_.get(); }
     DisplayInterface* GetDisplay() override { return display_.get(); }
 
+    void PersistRotation(bool rotated) override { SaveRotationNvs(rotated); }
+    bool HasBattery() const override { return power_ != nullptr; }
+    uint8_t GetBatteryLevel() const override { return power_ ? power_->GetBatteryLevel() : 0; }
+    bool IsCharging() const override { return power_ && power_->IsCharging(); }
+
 private:
     void InitI2c() {
         i2c_master_bus_config_t cfg = {};
@@ -155,7 +160,10 @@ private:
         }
         if (changed && display_) {
             display_->SetRotated180(rotated);
-            SaveRotationNvs(rotated);
+            // Defer blocking Flash NVS write off the LVGL timer task onto app main task.
+            if (callbacks_.on_rotation_persist) {
+                callbacks_.on_rotation_persist(rotated);
+            }
             ESP_LOGI(kTag, "IMU auto-rotated screen -> %d deg", rotated ? 180 : 0);
         }
     }

@@ -16,11 +16,12 @@
 namespace hm {
 
 struct BoardCallbacks {
-    std::function<void()> on_action_press;      // BOOT short press / screen tap
-    std::function<void()> on_mute_toggle;       // Touch mute / VOL- long press
-    std::function<void(int)> on_volume_step;    // CubeBox VOL+/VOL- short press (+10 / -10)
-    std::function<void()> on_brightness_cycle;  // CubeBox VOL+ 1.5 s long press
-    std::function<void()> on_factory_reset;     // BOOT 3 s long press
+    std::function<void()> on_action_press;         // BOOT short press / screen tap
+    std::function<void()> on_mute_toggle;          // Touch mute / VOL- long press
+    std::function<void(int)> on_volume_step;       // CubeBox VOL+/VOL- short press (+10 / -10)
+    std::function<void()> on_brightness_cycle;     // CubeBox VOL+ 1.5 s long press
+    std::function<void()> on_factory_reset;        // BOOT 3 s long press
+    std::function<void(bool)> on_rotation_persist; // Defer NVS rotation write off LVGL timer
 };
 
 class Board {
@@ -39,6 +40,14 @@ public:
 
     // Optional board-level brightness cycling (invoked safely on app main task).
     virtual void CycleBrightness() {}
+
+    // Persist IMU screen rotation to NVS (invoked safely on app main task).
+    virtual void PersistRotation(bool rotated) { (void)rotated; }
+
+    // Optional battery/charging telemetry (returns false when board has no battery sensor).
+    virtual bool HasBattery() const { return false; }
+    virtual uint8_t GetBatteryLevel() const { return 0; }
+    virtual bool IsCharging() const { return false; }
 };
 
 // Factory instantiating the board selected via Kconfig (boards/*.defaults).

@@ -23,6 +23,9 @@ struct DisplayTelemetry {
     uint32_t playback_chunks = 0;
     int volume_pct = 65;
     bool full_duplex = false;
+    bool has_battery = false;
+    uint8_t battery_pct = 0;
+    bool charging = false;
 };
 
 class DisplayInterface {

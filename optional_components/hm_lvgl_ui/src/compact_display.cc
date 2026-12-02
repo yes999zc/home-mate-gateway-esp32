@@ -4,6 +4,7 @@
 #include "compact_display.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
@@ -197,10 +198,36 @@ void CompactDisplay::ClearSubtitle() {
     lv_label_set_text(subtitle_label_, "");
 }
 
+void CompactDisplay::UpdateTopStatusLocked() {
+    if (top_status_ == nullptr) return;
+    if (telemetry_.has_battery) {
+        char buf[40];
+        std::snprintf(buf, sizeof(buf), "%s · %u%%%s", ServerLinkText(link_visual_),
+                      static_cast<unsigned>(telemetry_.battery_pct),
+                      telemetry_.charging ? "+" : "");
+        lv_label_set_text(top_status_, buf);
+    } else {
+        lv_label_set_text(top_status_, ServerLinkText(link_visual_));
+    }
+}
+
 void CompactDisplay::SetLinkVisual(ServerLinkVisual visual) {
     DisplayLockGuard lock;
     if (!lock || top_status_ == nullptr) return;
-    lv_label_set_text(top_status_, ServerLinkText(visual));
+    link_visual_ = visual;
+    UpdateTopStatusLocked();
+}
+
+void CompactDisplay::SetTelemetry(const DisplayTelemetry& telemetry) {
+    DisplayLockGuard lock;
+    if (!lock) return;
+    const bool battery_changed = (telemetry_.has_battery != telemetry.has_battery) ||
+                                 (telemetry_.battery_pct != telemetry.battery_pct) ||
+                                 (telemetry_.charging != telemetry.charging);
+    telemetry_ = telemetry;
+    if (battery_changed) {
+        UpdateTopStatusLocked();
+    }
 }
 
 void CompactDisplay::SetMuteState(bool muted, bool synced) {

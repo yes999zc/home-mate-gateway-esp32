@@ -4,6 +4,7 @@
 #include "protocol/northbound_frames.h"
 
 #include <cJSON.h>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 
@@ -291,6 +292,24 @@ bool ParseCoreFrame(const char* json_line, size_t len, CoreFrame* out) {
 
     cJSON_Delete(root);
     return true;
+}
+
+bool IsSupportedPlaybackAudioFormat(const std::string& format, bool is_stream) {
+    if (format.empty()) {
+        return true;
+    }
+    std::string lower;
+    lower.reserve(format.size());
+    for (unsigned char c : format) {
+        lower.push_back(static_cast<char>(std::tolower(c)));
+    }
+    if (lower == "pcm_s16le" || lower == "s16le") {
+        return true;
+    }
+    if (!is_stream && lower == "wav") {
+        return true;
+    }
+    return false;
 }
 
 std::string EncodeHelloFrame(const HelloDeviceDescriptor& dev,

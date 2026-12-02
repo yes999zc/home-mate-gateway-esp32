@@ -244,24 +244,6 @@ void AudioPipeline::StopPlay(const std::string& task_id, bool flush) {
     }
 }
 
-void AudioPipeline::LocalExitFlush(const std::string& keyword) {
-    const int64_t t0 = esp_timer_get_time();
-    {
-        std::lock_guard<std::mutex> lock(play_mutex_);
-        play_queue_.clear();
-        active_task_id_.clear();
-        active_played_samples_ = 0;
-    }
-    playing_live_.store(false, std::memory_order_release);
-    if (codec_ != nullptr) {
-        codec_->FlushOutput();
-    }
-    const uint64_t latency_ms = static_cast<uint64_t>((esp_timer_get_time() - t0) / 1000);
-    if (callbacks_.on_local_exit_flushed) {
-        callbacks_.on_local_exit_flushed(keyword, latency_ms);
-    }
-}
-
 void AudioPipeline::ResetOnDisconnect() {
     {
         std::lock_guard<std::mutex> lock(play_mutex_);

@@ -26,6 +26,7 @@ public:
     void ClearSubtitle() override;
     void SetLinkVisual(ServerLinkVisual visual) override;
     void SetMuteState(bool muted, bool synced) override;
+    void SetTelemetry(const DisplayTelemetry& telemetry) override;
     void ShowNotification(const std::string& text) override;
 
     bool ShowDisplayImage(const uint8_t* data, size_t len, uint32_t duration_ms) override;
@@ -38,6 +39,7 @@ private:
     const lv_font_t* ActiveFont() const;
     void BuildUiLocked();
     void ApplyFontsLocked();
+    void UpdateTopStatusLocked();
     void DismissMediaLocked();
 
     static void MediaTimerCb(lv_timer_t* timer);
@@ -45,6 +47,8 @@ private:
 
     SpiLcdPanel* panel_ = nullptr;
     lv_font_t* cbin_font_ = nullptr;
+    ServerLinkVisual link_visual_ = ServerLinkVisual::kOffline;
+    DisplayTelemetry telemetry_;
 
     lv_obj_t* top_status_ = nullptr;
     lv_obj_t* brand_ = nullptr;

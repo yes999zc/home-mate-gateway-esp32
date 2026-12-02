@@ -131,6 +131,33 @@ int main() {
     assert(hm::ParseCoreFrame(unk_json, std::strlen(unk_json), &f));
     assert(f.type == hm::CoreFrameType::kUnknown);
 
+    // 6b. PlayBegin / Play audio.format validation
+    assert(hm::IsSupportedPlaybackAudioFormat("pcm_s16le", true));
+    assert(hm::IsSupportedPlaybackAudioFormat("s16le", true));
+    assert(hm::IsSupportedPlaybackAudioFormat("PCM_S16LE", true));
+    assert(hm::IsSupportedPlaybackAudioFormat("", true));
+    assert(!hm::IsSupportedPlaybackAudioFormat("wav", true));
+    assert(!hm::IsSupportedPlaybackAudioFormat("mp3", true));
+    assert(!hm::IsSupportedPlaybackAudioFormat("opus", true));
+    assert(hm::IsSupportedPlaybackAudioFormat("wav", false));
+    assert(hm::IsSupportedPlaybackAudioFormat("WAV", false));
+    assert(hm::IsSupportedPlaybackAudioFormat("pcm_s16le", false));
+    assert(hm::IsSupportedPlaybackAudioFormat("s16le", false));
+    assert(hm::IsSupportedPlaybackAudioFormat("", false));
+    assert(!hm::IsSupportedPlaybackAudioFormat("mp3", false));
+    assert(!hm::IsSupportedPlaybackAudioFormat("opus", false));
+    assert(!hm::IsSupportedPlaybackAudioFormat("aac", false));
+
+    // Error PlayReceipt encoding for rejected audio format
+    std::string err_pr = hm::EncodePlayReceiptFrame("P-bad", "failed", 1236, "unsupported_audio_format:mp3");
+    root = cJSON_Parse(err_pr.c_str());
+    assert(root != nullptr);
+    CheckFieldEq(root, "type", "play_receipt");
+    CheckFieldEq(root, "task_id", "P-bad");
+    CheckFieldEq(root, "stage", "failed");
+    CheckFieldEq(root, "detail", "unsupported_audio_format:mp3");
+    cJSON_Delete(root);
+
     // 7. ImageHeaderValidator (mirrors hm-core Phase 4 validator)
     // Valid PNG 480x320
     std::vector<uint8_t> png = {0x89,'P','N','G',0x0D,0x0A,0x1A,0x0A, 0,0,0,13, 'I','H','D','R',

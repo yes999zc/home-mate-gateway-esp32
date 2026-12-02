@@ -58,7 +58,6 @@ private:
     void StartDotBreathingLocked();
     void StopDotBreathingLocked();
     void DismissMediaLocked();
-    void SetPhaseBVisibleLocked(bool visible);
 
     static void BrandClickCb(lv_event_t* e);
     static void MuteClickCb(lv_event_t* e);
@@ -130,19 +129,13 @@ private:
     lv_obj_t* game_ground_a_ = nullptr;
     lv_obj_t* game_dino_ = nullptr;
     lv_obj_t* game_cactus_ = nullptr;
-    lv_obj_t* game_ptero_ = nullptr;
     lv_obj_t* game_score_ = nullptr;
     uint32_t game_score_val_ = 0;
     int game_cactus_x_ = 480;
-    int game_ptero_x_ = 480;
-    int game_ptero_y_ = 75;
-    int game_cooldown_ = 280;
-    int game_invincible_ = 0;
     int game_dino_y_ = 80;
     int game_vy_ = 0;
     bool game_jumping_ = false;
     bool game_large_cactus_ = false;
-    bool game_ptero_active_ = false;
     uint8_t game_frame_ = 0;
 
     lv_timer_t* phase_b_timer_ = nullptr;

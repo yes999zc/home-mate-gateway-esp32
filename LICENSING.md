@@ -18,5 +18,10 @@ For commercial hardware pre-installation, OEM distribution, or proprietary close
 
 ## 4. Third-Party Notices
 
-- Offline T-Rex sprite pixels in `components/hm_lvgl_ui/include/chrome_dino_sprites.h` are derived from the Chromium project (BSD-3-Clause); see [`NOTICE-chromium.txt`](NOTICE-chromium.txt).
-- ESP-IDF, ESP-SR, `esp_codec_dev`, `esp_lvgl_port`, and LVGL are fetched at build time via the ESP-IDF Component Manager under their respective upstream licenses.
+See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the complete attribution table and license texts. Key notices:
+
+- **Chromium Offline T-Rex Sprites (`BSD-3-Clause`)**: Monochrome sprite pixels in `optional_components/hm_lvgl_ui/include/chrome_dino_sprites.h` are derived from the Chromium project; see [`NOTICE-chromium.txt`](NOTICE-chromium.txt).
+- **`espressif/esp-sr` (`ESPRESSIF MIT License` — hardware-scoped)**: Fetched at build time (`==2.4.7`) via the ESP-IDF Component Manager. Licensed by Espressif Systems (Shanghai) Pte Ltd **exclusively for use on Espressif Systems hardware products** (not a general-purpose MIT license).
+- **`78/xiaozhi-fonts` (`Apache-2.0`)**: Binary `.cbin` LVGL font loader in `optional_components/hm_lvgl_ui/src/cbin_font.c` and `optional_components/hm_lvgl_ui/include/cbin_font.h` is derived from `78/xiaozhi-fonts` under the Apache License, Version 2.0.
+- **Google Noto Sans CJK (`SIL OFL-1.1`)**: Optional runtime CJK glyph binary packaged externally into the `0x800000` `assets` partition via `assets/build_assets.py` (not committed in this repository) is governed by the SIL Open Font License, Version 1.1.
+- **Other ESP-IDF Components**: ESP-IDF (`Apache-2.0`), `espressif/cjson` (`MIT`), `espressif/esp_codec_dev` (`Apache-2.0`), `espressif/button` (`Apache-2.0`), `espressif/led_strip` (`Apache-2.0`), and optional UI components (`lvgl/lvgl` `MIT`, `espressif/esp_lvgl_port` `Apache-2.0`, `espressif/esp_lcd_touch_ft5x06` `Apache-2.0`, `espressif/esp_lcd_touch_gt911` `Apache-2.0`) are fetched at build time under their respective upstream licenses.

@@ -69,6 +69,9 @@ public:
         bcb.on_volume_step = [this](int delta) { EnqueueAction(UiActionKind::kVolumeStep, delta); };
         bcb.on_brightness_cycle = [this]() { EnqueueAction(UiActionKind::kBrightnessCycle, 0); };
         bcb.on_factory_reset = [this]() { EnqueueAction(UiActionKind::kFactoryReset, 0); };
+        bcb.on_rotation_persist = [this](bool rotated) {
+            EnqueueAction(UiActionKind::kPersistRotation, rotated ? 1 : 0);
+        };
         board_->Init(std::move(bcb));
 
         if (auto* disp = board_->GetDisplay(); disp != nullptr) {
@@ -116,11 +119,6 @@ public:
             client_.SendLine(hm::EncodeEchoHealthFrame(
                 device_id_, hm::EchoHealthToString(health), degraded_ms));
         };
-        acb.on_local_exit_flushed = [this](const std::string& kw, uint64_t latency_ms) {
-            if (!client_.IsConnected()) return;
-            client_.SendLine(hm::EncodeLocalExitFlushedFrame(
-                device_id_, kw, NowEpochMs(), latency_ms));
-        };
 
         audio_ = std::make_unique<hm::AudioPipeline>(board_->GetAudioCodec(), sr_models,
                                                      confirm_dt, std::move(acb));
@@ -160,6 +158,9 @@ public:
                     case UiActionKind::kFactoryReset:
                         hm::PerformFactoryResetAndReboot();
                         break;
+                    case UiActionKind::kPersistRotation:
+                        board_->PersistRotation(ev.arg != 0);
+                        break;
                 }
             }
             wifi_.PollPendingPortal();
@@ -177,6 +178,9 @@ public:
                     tel.volume_pct =
                         board_->GetAudioCodec() ? board_->GetAudioCodec()->OutputVolume() : 65;
                     tel.full_duplex = audio_->IsFullDuplex();
+                    tel.has_battery = board_->HasBattery();
+                    tel.battery_pct = board_->GetBatteryLevel();
+                    tel.charging = board_->IsCharging();
                     disp->SetTelemetry(tel);
                 }
             }
@@ -190,6 +194,7 @@ private:
         kVolumeStep,
         kBrightnessCycle,
         kFactoryReset,
+        kPersistRotation,
     };
 
     struct UiActionEvent {
@@ -251,8 +256,8 @@ private:
     }
 
     void SendInitialReports() {
-        const auto desc = BuildDescriptor();
-        client_.SendLine(hm::EncodeDeviceStatusFrame(device_id_, true, "registered", &desc));
+        // Hello already registers the device online in hm-core; send only the
+        // 6 post-HelloAck status reports (no duplicate DeviceStatus(online=true)).
         client_.SendLine(
             hm::EncodeModeReportFrame(device_id_, CurrentDuplexState(), CurrentAecState()));
         client_.SendLine(hm::EncodeMuteStateFrame(device_id_, NowEpochMs(), client_.NextSeq(),
@@ -338,6 +343,14 @@ private:
         auto* disp = board_->GetDisplay();
         switch (f.type) {
             case hm::CoreFrameType::kPlayBegin:
+                if (!hm::IsSupportedPlaybackAudioFormat(f.audio.format, true)) {
+                    ESP_LOGW(kTag, "Rejecting PlayBegin %s: unsupported format '%s'",
+                             f.task_id.c_str(), f.audio.format.c_str());
+                    client_.SendLine(hm::EncodePlayReceiptFrame(
+                        f.task_id, "failed", NowEpochMs(),
+                        "unsupported_audio_format:" + f.audio.format));
+                    break;
+                }
                 if (disp && !f.text.empty()) {
                     disp->SetSubtitle(f.text);
                     UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kTts, "TTS",
@@ -355,6 +368,14 @@ private:
                 break;
 
             case hm::CoreFrameType::kPlay:
+                if (!hm::IsSupportedPlaybackAudioFormat(f.audio.format, false)) {
+                    ESP_LOGW(kTag, "Rejecting Play %s: unsupported format '%s'",
+                             f.task_id.c_str(), f.audio.format.c_str());
+                    client_.SendLine(hm::EncodePlayReceiptFrame(
+                        f.task_id, "failed", NowEpochMs(),
+                        "unsupported_audio_format:" + f.audio.format));
+                    break;
+                }
                 if (disp && !f.text.empty()) {
                     disp->SetSubtitle(f.text);
                 }

@@ -128,6 +128,11 @@ struct CoreFrame {
 // so forward-compatible additive frames are safely ignored at runtime.
 bool ParseCoreFrame(const char* json_line, size_t len, CoreFrame* out);
 
+// Validate PlayBegin / Play `audio.format` before feeding the PCM resampler.
+// - Streaming (`is_stream == true`, PlayBegin): accepts "", "pcm_s16le", "s16le".
+// - Whole-clip (`is_stream == false`, Play): also accepts "wav" (RIFF header stripped).
+bool IsSupportedPlaybackAudioFormat(const std::string& format, bool is_stream);
+
 // --- Gateway -> Core frame builders (returns compact JSON, no trailing \n) --
 
 std::string EncodeHelloFrame(const HelloDeviceDescriptor& dev,

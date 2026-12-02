@@ -314,13 +314,6 @@ void PhaseBDisplay::BuildUiLocked() {
     lv_obj_set_style_image_recolor(game_cactus_, lv_color_hex(kDarkInk), 0);
     lv_obj_set_style_image_recolor_opa(game_cactus_, LV_OPA_COVER, 0);
 
-    game_ptero_ = lv_image_create(game_view_);
-    lv_image_set_src(game_ptero_, &chrome_ptero_dsc);
-    lv_obj_set_pos(game_ptero_, 480, 75);
-    lv_obj_set_style_image_recolor(game_ptero_, lv_color_hex(kDarkInk), 0);
-    lv_obj_set_style_image_recolor_opa(game_ptero_, LV_OPA_COVER, 0);
-    lv_obj_add_flag(game_ptero_, LV_OBJ_FLAG_HIDDEN);
-
     game_score_ = lv_label_create(game_view_);
     lv_obj_set_pos(game_score_, 8, 8);
     lv_obj_set_style_text_font(game_score_, small_font, 0);
@@ -547,11 +540,21 @@ void PhaseBDisplay::UpdateTelemetryLocked() {
     std::snprintf(frames, sizeof(frames), "%u", static_cast<unsigned>(telemetry_.uplink_chunks));
     std::snprintf(vol, sizeof(vol), "%d", telemetry_.volume_pct);
     std::snprintf(rssi, sizeof(rssi), "%d", telemetry_.wifi_rssi);
-    std::snprintf(dbg, sizeof(dbg), "R %d  S %uK  TX %u  RX %u  %s",
-                  telemetry_.wifi_rssi, static_cast<unsigned>(telemetry_.free_sram_kb),
-                  static_cast<unsigned>(telemetry_.uplink_chunks),
-                  static_cast<unsigned>(telemetry_.playback_chunks),
-                  telemetry_.full_duplex ? "FULL" : "HALF");
+    if (telemetry_.has_battery) {
+        std::snprintf(dbg, sizeof(dbg), "R %d  S %uK  TX %u  RX %u  BAT %u%%%s  %s",
+                      telemetry_.wifi_rssi, static_cast<unsigned>(telemetry_.free_sram_kb),
+                      static_cast<unsigned>(telemetry_.uplink_chunks),
+                      static_cast<unsigned>(telemetry_.playback_chunks),
+                      static_cast<unsigned>(telemetry_.battery_pct),
+                      telemetry_.charging ? "+" : "",
+                      telemetry_.full_duplex ? "FULL" : "HALF");
+    } else {
+        std::snprintf(dbg, sizeof(dbg), "R %d  S %uK  TX %u  RX %u  %s",
+                      telemetry_.wifi_rssi, static_cast<unsigned>(telemetry_.free_sram_kb),
+                      static_cast<unsigned>(telemetry_.uplink_chunks),
+                      static_cast<unsigned>(telemetry_.playback_chunks),
+                      telemetry_.full_duplex ? "FULL" : "HALF");
+    }
 
     lv_label_set_text(a_metric_values_[0], StateLabelZh());
     lv_label_set_text(a_metric_values_[1], mem);
@@ -879,7 +882,6 @@ void PhaseBDisplay::GameTickCb(lv_timer_t* timer) {
         }
         lv_obj_set_y(self->game_dino_, self->game_dino_y_);
     }
-    if (self->game_invincible_ > 0) --self->game_invincible_;
 }
 
 void PhaseBDisplay::TypewriterTickCb(lv_timer_t* timer) {
