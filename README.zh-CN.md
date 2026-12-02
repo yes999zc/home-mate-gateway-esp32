@@ -1,13 +1,13 @@
 # Home Mate ESP32 设备网关
 
 [![Website](https://img.shields.io/badge/Website-mymate.homes-1f6b45?style=flat-square)](https://mymate.homes)
-[![Release](https://img.shields.io/badge/Release-v0.1.0-2563EB?style=flat-square)](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.1.0)
+[![Release](https://img.shields.io/badge/Release-v0.1.1-2563EB?style=flat-square)](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.1.1)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL%203.0-blue.svg)](LICENSE)
 [![Protocol: Apache-2.0](https://img.shields.io/badge/Protocol-Apache%202.0-green.svg)](LICENSE-PROTOCOL-APACHE-2.0)
 
 **简体中文** · [English](README.md) · [官方网站 (mymate.homes)](https://mymate.homes)
 
-干净、独立的 **ESP-IDF 6.1** 设备网关仓库，让 ESP32-S3 桌面屏幕与语音终端通过 **Home Mate Northbound v2 协议**（TCP `:8932` NDJSON + UDP `:8933` 局域网自动发现）原生接入 **`hm-core`（`v0.5.0+`）**。
+干净、独立的 **ESP-IDF 6.1** 设备网关仓库，让 ESP32-S3 桌面屏幕与语音终端通过 **Home Mate Northbound v2 协议**（TCP `:8932` NDJSON + UDP `:8933` 局域网自动发现）原生接入 **`hm-core`（`v0.5.1+`）**。
 
 从零构建，仅保留最小官方 ESP-IDF 组件，彻底移除 `xiaozhi-esp32` 历史包袱（无 Opus、无 WebSocket、无 `78/esp-wifi-connect`、无相机 MVP、无 `lvgl_kawaii_face`）。
 
@@ -17,10 +17,10 @@
 
 | 仓库 | 最新版本 | 定位 |
 | :--- | :--- | :--- |
-| **[`yes999zc/home-mate`](https://github.com/yes999zc/home-mate)** | [`v0.5.0`](https://github.com/yes999zc/home-mate/releases/tag/v0.5.0) | 边缘核心大脑（`hm-core`）+ Vue 3 控制台（`DisplayImage` 投屏推送）+ WakeNet9 唤醒接入 + 家庭主脑 Agent |
-| **[`yes999zc/home-mate-gateway-linux`](https://github.com/yes999zc/home-mate-gateway-linux)** | [`v0.2.0`](https://github.com/yes999zc/home-mate-gateway-linux/releases/tag/v0.2.0) | 统一 Rust Linux 音箱网关（Echo Dot 2 & 小米 LX06 256 MB / 128 MB，播歌唤醒修复 + STFT-ERB RES） |
-| **`yes999zc/home-mate-gateway-esp32`** *（本仓）* | [`v0.1.0`](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.1.0) | 全新 ESP-IDF 6.1 一仓三板 ESP32-S3 网关（CHD 3.5 寸纸墨屏全双工 S2S + `DisplayImage`、CubeBox 1.54 寸、无屏通用） |
-| **[`yes999zc/home-mate-gateway-android`](https://github.com/yes999zc/home-mate-gateway-android)** | [`v2.4.0`](https://github.com/yes999zc/home-mate-gateway-android/releases/tag/v2.4.0) | Android 通用自适应 APK（带屏音箱、86 墙面屏、平板与废旧手机，含**全新小瑞像素桌宠**） |
+| **[`yes999zc/home-mate`](https://github.com/yes999zc/home-mate)** | [`v0.5.1`](https://github.com/yes999zc/home-mate/releases/tag/v0.5.1) | 边缘核心大脑（`hm-core`）+ Vue 3 控制台（`DisplayImage` 投屏推送）+ WakeNet9 唤醒接入 + 家庭主脑 Agent |
+| **[`yes999zc/home-mate-gateway-linux`](https://github.com/yes999zc/home-mate-gateway-linux)** | [`v0.2.1`](https://github.com/yes999zc/home-mate-gateway-linux/releases/tag/v0.2.1) | 统一 Rust Linux 音箱网关（Echo Dot 2 & 小米 LX06 256 MB / 128 MB，播歌唤醒修复 + STFT-ERB RES） |
+| **`yes999zc/home-mate-gateway-esp32`** *（本仓）* | [`v0.1.1`](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.1.1) | 全新 ESP-IDF 6.1 一仓三板 ESP32-S3 网关（CHD 3.5 寸纸墨屏全双工 S2S + `DisplayImage`、CubeBox 1.54 寸、无屏通用） |
+| **[`yes999zc/home-mate-gateway-android`](https://github.com/yes999zc/home-mate-gateway-android)** | [`v2.5.0`](https://github.com/yes999zc/home-mate-gateway-android/releases/tag/v2.5.0) | Android 通用自适应 APK（带屏音箱、86 墙面屏、平板与废旧手机，含**全新小瑞像素桌宠**） |
 
 ---
 
@@ -38,7 +38,7 @@
 
 ## 核心特性
 
-- **原生对接 `hm-core v0.5.0+`**：UDP `:8933` 自动发现（绑定源 IP、私有内网校验），TCP `:8932` NDJSON（`TCP_NODELAY`、PSRAM 行缓冲常态 32 KiB / 遇 `DisplayImage` 动态扩容至 768 KiB 并立即缩回、45 s `echo_health` 保活），原生支持 WakeNet9 唤醒词接入与 ASR 切片。
+- **原生对接 `hm-core v0.5.1+`**：UDP `:8933` 自动发现（绑定源 IP、私有内网校验），TCP `:8932` NDJSON（`TCP_NODELAY`、PSRAM 行缓冲常态 32 KiB / 遇 `DisplayImage` 动态扩容至 768 KiB 并立即缩回、45 s `echo_health` 保活），原生支持 WakeNet9 唤醒词接入与 ASR 切片。
 - **固定时钟音频与重采样**：CHD I2S0 固定 24 kHz 全双工不动态重配时钟，默认音量上限 ≤ 65 防止倒放削波；播放端 `PlaybackResampler` 平滑将 `16 / 22.05 / 24 / 44.1 / 48 kHz` 重采样至 `24 kHz`。
 - **全双工 S2S 语音（`DuplexEchoGate`）**：平时默认 `half` 半双工（严禁半双工下因非唤醒人声本地停播）；收到 `ModeSet("full")` 后 3 s 内回 `ModeReport`，结合 ES7210 硬件参考 + ESP-SR AFE + 纯 C++ 可宿主机单测的 `DuplexEchoGate`（起播保护 + AEC 降级 fail-closed + 可选 2 帧/160 ms 双讲确认与 160 ms 本地 pre-roll）。
 - **桌面截图/图片投屏（`DisplayImage` / `DismissImage`）**：基于 `"display_image"` 能力门控接收 PNG 与 Baseline JPEG（`SOF0`），严格拦截 `< 24 B`、`> 512 KiB`、`> 480×320` 与 Progressive JPEG（`SOF2`），支持全屏预览、点按关闭与一次性 8 s 自动退出并立即释放 PSRAM。
@@ -73,9 +73,9 @@ idf.py -B build-cube -DSDKCONFIG=build-cube/sdkconfig -DSDKCONFIG_DEFAULTS="sdkc
 idf.py -B build-headless -DSDKCONFIG=build-headless/sdkconfig -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/esp32s3-headless.defaults" set-target esp32s3 build
 ```
 
-### 3. 烧录预编译 Release 固件（`v0.1.0`）或本地编译产物
+### 3. 烧录预编译 Release 固件（`v0.1.1`）或本地编译产物
 
-从 **[Releases (`v0.1.0`)](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.1.0)** 下载对应板型预编译压缩包并校验 `SHA256SUMS.txt`（或直接从 `build-<board>/` 烧录）。务必使用 `@flash_args` 以完整保留 Wi-Fi NVS（`0x9000`）与资源分区（`0x800000`）：
+从 **[Releases (`v0.1.1`)](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.1.1)** 下载对应板型预编译压缩包并校验 `SHA256SUMS.txt`（或直接从 `build-<board>/` 烧录）。务必使用 `@flash_args` 以完整保留 Wi-Fi NVS（`0x9000`）与资源分区（`0x800000`）：
 
 ```bash
 esptool.py --chip esp32s3 -p /dev/cu.usbmodem* write_flash @flash_args
@@ -94,9 +94,9 @@ python3 assets/build_assets.py -o assets.bin \
 ## AI 编程助手一键烧录与配对提示词
 
 ```text
-请帮我将我的 ESP32-S3 设备（CHD 3.5 寸 / Xingzhi Cube 1.54 寸 / 无屏板）刷入 https://github.com/yes999zc/home-mate-gateway-esp32（`v0.1.0`）并接入局域网 <CORE_IP> 的 Home Mate Core `v0.5.0`：
-1. 检查 `http://<CORE_IP>:8930/api/v0/status` 确认运行 `hm-core v0.5.0+` 且开启 `HM_GATEWAY_ALLOW_LAN=1`（`:8932` 与 UDP `:8933`）。
-2. 从 Release `v0.1.0` 下载对应板型的预编译固件（校验 `SHA256SUMS.txt`）或使用 ESP-IDF 6.1 本地编译并运行宿主机单元测试（`python3 tests/host/test_*.py` + `python3 tools/privacy_scan.py`）。
+请帮我将我的 ESP32-S3 设备（CHD 3.5 寸 / Xingzhi Cube 1.54 寸 / 无屏板）刷入 https://github.com/yes999zc/home-mate-gateway-esp32（`v0.1.1`）并接入局域网 <CORE_IP> 的 Home Mate Core `v0.5.1`：
+1. 检查 `http://<CORE_IP>:8930/api/v0/status` 确认运行 `hm-core v0.5.1+` 且开启 `HM_GATEWAY_ALLOW_LAN=1`（`:8932` 与 UDP `:8933`）。
+2. 从 Release `v0.1.1` 下载对应板型的预编译固件（校验 `SHA256SUMS.txt`）或使用 ESP-IDF 6.1 本地编译并运行宿主机单元测试（`python3 tests/host/test_*.py` + `python3 tools/privacy_scan.py`）。
 3. 执行 `esptool.py --chip esp32s3 -p <串口> write_flash @flash_args` 烧录（绝不擦除 `0x9000` NVS 或 `0x800000` 资源分区），验证 Wi-Fi 与 TCP `:8932` 重连、CHD 3.5 寸音量 ≤ 65，并测试 Web 控制台 `DisplayImage` 投屏。
 ```
 

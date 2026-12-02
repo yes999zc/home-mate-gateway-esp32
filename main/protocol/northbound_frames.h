@@ -15,7 +15,7 @@ namespace hm {
 
 static constexpr uint32_t kProtocolVersion = 2;
 static constexpr const char* kGatewayName = "home-mate-gateway-esp32";
-static constexpr const char* kGatewayVersion = "0.1.0";
+static constexpr const char* kGatewayVersion = "0.1.1";
 
 // Base64 helpers (uses mbedtls on ESP-IDF, portable implementation on host)
 std::string Base64Encode(const uint8_t* data, size_t len);

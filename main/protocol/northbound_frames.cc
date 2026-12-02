@@ -58,7 +58,9 @@ std::string GetStringField(const cJSON* obj, const char* key) {
 
 uint64_t GetU64Field(const cJSON* obj, const char* key, uint64_t def = 0) {
     const cJSON* item = cJSON_GetObjectItemCaseSensitive(obj, key);
-    if (cJSON_IsNumber(item) && item->valuedouble >= 0.0) {
+    // Guard against NaN / Inf / out-of-range doubles so static_cast<uint64_t> never triggers C++ UB.
+    if (cJSON_IsNumber(item) && std::isfinite(item->valuedouble) &&
+        item->valuedouble >= 0.0 && item->valuedouble <= 9007199254740991.0) {
         return static_cast<uint64_t>(item->valuedouble);
     }
     return def;
@@ -74,7 +76,7 @@ bool GetBoolField(const cJSON* obj, const char* key, bool def = false) {
 
 double GetDoubleField(const cJSON* obj, const char* key, double def = 0.0) {
     const cJSON* item = cJSON_GetObjectItemCaseSensitive(obj, key);
-    if (cJSON_IsNumber(item)) {
+    if (cJSON_IsNumber(item) && std::isfinite(item->valuedouble)) {
         return item->valuedouble;
     }
     return def;
