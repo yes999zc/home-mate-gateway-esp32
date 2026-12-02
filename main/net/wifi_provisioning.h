@@ -57,6 +57,7 @@ private:
 
     std::atomic<bool> initialized_{false};
     std::atomic<bool> connected_{false};
+    std::atomic<bool> ever_connected_{false};
     std::atomic<bool> portal_active_{false};
     std::atomic<bool> portal_requested_{false};
     std::atomic<int> retry_count_{0};

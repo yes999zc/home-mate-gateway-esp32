@@ -25,6 +25,7 @@ public:
     struct Callbacks {
         std::function<void(uint64_t generation)> on_connected;
         std::function<void(const std::string& reason)> on_disconnected;
+        std::function<void(const std::string& reason)> on_rejected;
         std::function<void(const CoreFrame& frame)> on_frame;
         std::function<std::string()> build_keepalive_frame;
     };

@@ -11,6 +11,7 @@
 #include <src/misc/cache/instance/lv_image_cache.h>
 
 #include "cbin_font.h"
+#include "display_image_decoder.h"
 #include "protocol/image_validator.h"
 
 namespace hm {
@@ -258,39 +259,35 @@ bool CompactDisplay::ShowDisplayImage(const uint8_t* data, size_t len, uint32_t 
         ESP_LOGW(kTag, "Rejected DisplayImage: %s", meta.error ? meta.error : "invalid");
         return false;
     }
-    uint8_t* buf = static_cast<uint8_t*>(
-        heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (buf == nullptr) return false;
-    std::memcpy(buf, data, len);
 
     DisplayLockGuard lock;
     if (!lock) {
-        heap_caps_free(buf);
         return false;
     }
+
+    DecodedRgb565Image decoded;
+    const char* dec_err = nullptr;
+    if (!DecodeDisplayImageToRgb565Locked(data, len, meta, &decoded, &dec_err)) {
+        ESP_LOGW(kTag, "Rejected DisplayImage decode (%ux%u, %u B): %s",
+                 static_cast<unsigned>(meta.width), static_cast<unsigned>(meta.height),
+                 static_cast<unsigned>(len), dec_err ? dec_err : "decode failed");
+        return false;
+    }
+
     DismissMediaLocked();
 
     std::memset(&media_dsc_, 0, sizeof(media_dsc_));
     media_dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
-    media_dsc_.header.cf = LV_COLOR_FORMAT_RAW;
-    media_dsc_.header.w = meta.width;
-    media_dsc_.header.h = meta.height;
-    media_dsc_.data = buf;
-    media_dsc_.data_size = static_cast<uint32_t>(len);
+    media_dsc_.header.cf = LV_COLOR_FORMAT_RGB565;
+    media_dsc_.header.w = decoded.width;
+    media_dsc_.header.h = decoded.height;
+    media_dsc_.header.stride = decoded.width * 2U;
+    media_dsc_.data = decoded.rgb565_buf;
+    media_dsc_.data_size = decoded.byte_size;
 
-    lv_image_header_t probed = {};
-    if (lv_image_decoder_get_info(&media_dsc_, &probed) != LV_RESULT_OK ||
-        probed.w == 0 || probed.h == 0 ||
-        probed.w > kDisplayImageMaxWidth ||
-        probed.h > kDisplayImageMaxHeight) {
-        heap_caps_free(buf);
-        std::memset(&media_dsc_, 0, sizeof(media_dsc_));
-        return false;
-    }
-
-    media_buf_ = buf;
-    const int32_t sw = (panel_->width() * 256) / static_cast<int32_t>(probed.w);
-    const int32_t sh = (panel_->height() * 256) / static_cast<int32_t>(probed.h);
+    media_buf_ = decoded.rgb565_buf;
+    const int32_t sw = (panel_->width() * 256) / static_cast<int32_t>(decoded.width);
+    const int32_t sh = (panel_->height() * 256) / static_cast<int32_t>(decoded.height);
     lv_image_set_src(preview_img_, &media_dsc_);
     lv_image_set_scale(preview_img_, std::min(sw, sh));
     lv_obj_center(preview_img_);

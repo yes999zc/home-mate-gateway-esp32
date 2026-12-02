@@ -22,6 +22,7 @@ HARNESS_CPP = r"""
 #include <string>
 #include <vector>
 
+#include "protocol/discovery.h"
 #include "protocol/image_validator.h"
 #include "protocol/northbound_frames.h"
 
@@ -288,6 +289,41 @@ int main() {
         cJSON* obj = cJSON_Parse(line.c_str());
         assert(obj != nullptr && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(obj, "type")));
         cJSON_Delete(obj);
+    }
+
+    // 9. Multi-Core LAN discovery ranking (SelectBestCoreCandidate)
+    {
+        hm::DiscoveredCore closed;
+        closed.host_ip = "192.0.2.10";
+        closed.voice_gateway_open = false;
+
+        hm::DiscoveredCore auth_only;
+        auth_only.host_ip = "192.0.2.11";
+        auth_only.voice_gateway_open = true;
+        auth_only.auth_required = true;
+        auth_only.lan_gateway_exempt = false;
+
+        hm::DiscoveredCore open_exempt;
+        open_exempt.host_ip = "192.0.2.12";
+        open_exempt.voice_gateway_open = true;
+        open_exempt.auth_required = true;
+        open_exempt.lan_gateway_exempt = true;
+
+        hm::DiscoveredCore picked;
+        // Without a token, prefer open + exempt over auth-only or closed even if seen later.
+        assert(hm::SelectBestCoreCandidate({closed, auth_only, open_exempt}, false, &picked));
+        assert(picked.host_ip == "192.0.2.12");
+
+        // Without an exempt core, prefer open auth-required over closed.
+        assert(hm::SelectBestCoreCandidate({closed, auth_only}, false, &picked));
+        assert(picked.host_ip == "192.0.2.11");
+
+        // With a token provisioned, first open core wins (tie score 3).
+        assert(hm::SelectBestCoreCandidate({closed, auth_only, open_exempt}, true, &picked));
+        assert(picked.host_ip == "192.0.2.11");
+
+        // Empty list returns false.
+        assert(!hm::SelectBestCoreCandidate({}, false, &picked));
     }
 
     std::cout << "test_northbound_contract: ALL PASSED\n";

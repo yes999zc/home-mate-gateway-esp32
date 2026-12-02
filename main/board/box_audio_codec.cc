@@ -264,6 +264,7 @@ int BoxAudioCodec::Read(int16_t* dest, int samples) {
 }
 
 int BoxAudioCodec::Write(const int16_t* data, int samples) {
+    std::lock_guard<std::mutex> lock(tx_mutex_);
     if (!output_enabled_.load(std::memory_order_acquire) || data == nullptr || samples <= 0) {
         return 0;
     }

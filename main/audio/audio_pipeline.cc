@@ -27,7 +27,7 @@ AudioPipeline::AudioPipeline(AudioCodec* codec, srmodel_list_t* models, bool con
     if (codec_ != nullptr) {
         afe_.Init(codec_->HasHardwareReference(), models);
     }
-    play_sem_ = xSemaphoreCreateCounting(kMaxPlayQueueBlocks, 0);
+    play_sem_ = xSemaphoreCreateBinary();
 }
 
 AudioPipeline::~AudioPipeline() {
@@ -103,6 +103,7 @@ void AudioPipeline::BeginStreamPlay(const std::string& task_id, uint32_t sample_
                                     uint16_t channels) {
     {
         std::lock_guard<std::mutex> lock(play_mutex_);
+        play_generation_.fetch_add(1, std::memory_order_acq_rel);
         play_queue_.clear();
         active_task_id_ = task_id;
         expected_chunk_seq_ = 0;
@@ -134,6 +135,7 @@ void AudioPipeline::EnqueueDecodedPcm(const std::string& task_id, const uint8_t*
         if (active_task_id_ != task_id) {
             return;
         }
+        block.generation = play_generation_.load(std::memory_order_acquire);
         resampler_.Process(samples, sample_count, &block.pcm_24k);
         if (play_queue_.size() >= kMaxPlayQueueBlocks) {
             play_queue_.pop_front();
@@ -177,6 +179,7 @@ void AudioPipeline::EndStreamPlay(const std::string& task_id) {
         if (active_task_id_ != task_id) {
             return;
         }
+        end_block.generation = play_generation_.load(std::memory_order_acquire);
         play_queue_.push_back(std::move(end_block));
     }
     if (play_sem_ != nullptr) {
@@ -232,6 +235,7 @@ void AudioPipeline::StopPlay(const std::string& task_id, bool flush) {
         std::lock_guard<std::mutex> lock(play_mutex_);
         if (task_id.empty() || active_task_id_ == task_id) {
             matched = true;
+            play_generation_.fetch_add(1, std::memory_order_acq_rel);
             played_ms = (active_played_samples_ * 1000ULL) / 24000ULL;
             play_queue_.clear();
             active_task_id_.clear();
@@ -252,6 +256,7 @@ void AudioPipeline::StopPlay(const std::string& task_id, bool flush) {
 void AudioPipeline::ResetOnDisconnect() {
     {
         std::lock_guard<std::mutex> lock(play_mutex_);
+        play_generation_.fetch_add(1, std::memory_order_acq_rel);
         play_queue_.clear();
         active_task_id_.clear();
         active_played_samples_ = 0;
@@ -454,12 +459,9 @@ void AudioPipeline::RunFetchLoop() {
 }
 
 void AudioPipeline::RunPlaybackLoop() {
+    static constexpr size_t kWriteSliceSamples = 480;  // 20 ms @ 24 kHz for <= 20 ms StopPlay
     while (running_.load(std::memory_order_acquire)) {
-        if (play_sem_ == nullptr ||
-            xSemaphoreTake(play_sem_, pdMS_TO_TICKS(100)) != pdTRUE) {
-            continue;
-        }
-
+        // Drain every queued block before sleeping so EndStreamPlay can never be stranded.
         PlayPcmBlock block;
         bool has_block = false;
         {
@@ -471,6 +473,15 @@ void AudioPipeline::RunPlaybackLoop() {
             }
         }
         if (!has_block) {
+            if (play_sem_ != nullptr) {
+                xSemaphoreTake(play_sem_, pdMS_TO_TICKS(100));
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(20));
+            }
+            continue;
+        }
+
+        if (block.generation != play_generation_.load(std::memory_order_acquire)) {
             continue;
         }
 
@@ -479,7 +490,8 @@ void AudioPipeline::RunPlaybackLoop() {
             bool should_notify = false;
             {
                 std::lock_guard<std::mutex> lock(play_mutex_);
-                if (active_task_id_ == block.task_id) {
+                if (active_task_id_ == block.task_id &&
+                    block.generation == play_generation_.load(std::memory_order_acquire)) {
                     played_ms = (active_played_samples_ * 1000ULL) / 24000ULL;
                     active_task_id_.clear();
                     active_played_samples_ = 0;
@@ -496,12 +508,23 @@ void AudioPipeline::RunPlaybackLoop() {
         }
 
         if (!block.pcm_24k.empty() && codec_ != nullptr) {
-            const int written =
-                codec_->Write(block.pcm_24k.data(), static_cast<int>(block.pcm_24k.size()));
-            if (written > 0) {
-                std::lock_guard<std::mutex> lock(play_mutex_);
-                if (active_task_id_ == block.task_id) {
-                    active_played_samples_ += static_cast<uint64_t>(written);
+            size_t offset = 0;
+            while (offset < block.pcm_24k.size() &&
+                   running_.load(std::memory_order_acquire) &&
+                   block.generation == play_generation_.load(std::memory_order_acquire)) {
+                const size_t n = std::min(kWriteSliceSamples, block.pcm_24k.size() - offset);
+                const int written =
+                    codec_->Write(block.pcm_24k.data() + offset, static_cast<int>(n));
+                if (written <= 0) {
+                    break;
+                }
+                offset += static_cast<size_t>(written);
+                {
+                    std::lock_guard<std::mutex> lock(play_mutex_);
+                    if (active_task_id_ == block.task_id &&
+                        block.generation == play_generation_.load(std::memory_order_acquire)) {
+                        active_played_samples_ += static_cast<uint64_t>(written);
+                    }
                 }
             }
         }

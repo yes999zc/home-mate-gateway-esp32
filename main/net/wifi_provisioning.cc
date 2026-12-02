@@ -199,7 +199,8 @@ void WifiProvisioning::WifiEventHandler(void* arg, esp_event_base_t base, int32_
         }
         if (!self->portal_active_.load(std::memory_order_acquire)) {
             const int n = self->retry_count_.fetch_add(1) + 1;
-            if (n <= kMaxStaRetries || was) {
+            const bool ever = self->ever_connected_.load(std::memory_order_acquire);
+            if (n <= kMaxStaRetries || was || ever) {
                 esp_wifi_connect();
             } else {
                 ESP_LOGW(kTag, "STA failed after %d retries; scheduling SoftAP setup portal", n);
@@ -210,6 +211,7 @@ void WifiProvisioning::WifiEventHandler(void* arg, esp_event_base_t base, int32_
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         auto* ev = static_cast<ip_event_got_ip_t*>(data);
         self->retry_count_.store(0);
+        self->ever_connected_.store(true, std::memory_order_release);
         self->connected_.store(true, std::memory_order_release);
         ESP_LOGI(kTag, "Wi-Fi STA connected, IP=" IPSTR, IP2STR(&ev->ip_info.ip));
         if (self->on_link_changed_) {

@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "src/cbin_font.c"
+        "src/display_image_decoder.cc"
         "src/spi_lcd_panel.cc"
         "src/touch_ft6336.cc"
         "src/phase_b_display.cc"

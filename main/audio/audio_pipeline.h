@@ -82,6 +82,7 @@ public:
 private:
     struct PlayPcmBlock {
         std::string task_id;
+        uint64_t generation = 0;
         std::vector<int16_t> pcm_24k;
         bool is_end = false;
     };
@@ -111,6 +112,7 @@ private:
     std::atomic<uint64_t> echo_degraded_ms_{0};
     std::atomic<uint32_t> uplink_chunks_{0};
     std::atomic<uint32_t> playback_chunks_{0};
+    std::atomic<uint64_t> play_generation_{0};
 
     // Playback stream state protected by play_mutex_
     std::mutex play_mutex_;

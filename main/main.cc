@@ -446,9 +446,9 @@ private:
                 requested_full_duplex_.store(want_full, std::memory_order_release);
                 const bool grant_full = want_full && board_->SupportsFullDuplex();
                 audio_->SetFullDuplex(grant_full);
-                if (grant_full) {
-                    audio_->SetMicStreaming(true);
-                }
+                // Do not clobber mic_streaming_ here: RunFetchLoop streams whenever
+                // full_duplex_ OR mic_streaming_ is active, so leaving full_duplex_
+                // immediately stops S2S uplink without leaking continuous chunks in half mode.
                 // Reply within 3 s with honest negotiated/effective duplex + AEC truth.
                 client_.SendLine(hm::EncodeModeReportFrame(
                     device_id_, CurrentDuplexState(), CurrentAecState()));
@@ -517,7 +517,8 @@ private:
 
             if (host.empty()) {
                 hm::DiscoveredCore found;
-                if (hm::DiscoverCoreOnLan(CONFIG_HM_DISCOVERY_UDP_PORT, 2000, &found)) {
+                if (hm::DiscoverCoreOnLan(CONFIG_HM_DISCOVERY_UDP_PORT, 2000,
+                                          !settings_.auth_token.empty(), &found)) {
                     host = found.host_ip;
                     port = found.gateway_port;
                     core_discovered_.store(true);
@@ -532,6 +533,7 @@ private:
                 }
             }
 
+            bool rejected = false;
             hm::NorthboundClient::Callbacks cbs;
             cbs.on_connected = [this](uint64_t /*gen*/) {
                 core_discovered_.store(true);
@@ -546,6 +548,17 @@ private:
                 UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
                                          "断开: %s", reason.c_str());
             };
+            cbs.on_rejected = [this, &rejected](const std::string& reason) {
+                rejected = true;
+                UpdateLinkVisual();
+                if (reason == "unauthorized") {
+                    UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
+                                             "未授权，请配置 Core 令牌");
+                } else {
+                    UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
+                                             "连接被拒: %s", reason.c_str());
+                }
+            };
             cbs.on_frame = [this](const hm::CoreFrame& frame) { HandleCoreFrame(frame); };
             cbs.build_keepalive_frame = [this]() {
                 return hm::EncodeEchoHealthFrame(
@@ -558,7 +571,7 @@ private:
             client_.Configure(BuildDescriptor(), aec_tail, settings_.auth_token, std::move(cbs));
             client_.ConnectAndRun(host, port);
 
-            vTaskDelay(pdMS_TO_TICKS(2000));
+            vTaskDelay(pdMS_TO_TICKS(rejected ? 6000 : 2000));
         }
     }
 

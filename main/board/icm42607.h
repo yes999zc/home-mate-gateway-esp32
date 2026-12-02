@@ -224,9 +224,16 @@ public:
                 i2c_master_bus_rm_device(handle);
                 continue;
             }
-            if (!WriteReg(handle, kRegAccelConfig0, kAccelConfig4g50Hz) ||
-                !WriteReg(handle, kRegPwrMgmt0, kPwrAccelLowNoise)) {
-                ESP_LOGW("HM_IMU", "addr 0x%02X init write failed", addr);
+            bool writes_ok = false;
+            for (int attempt = 0; attempt < 3 && !writes_ok; ++attempt) {
+                if (attempt > 0) {
+                    vTaskDelay(pdMS_TO_TICKS(15));
+                }
+                writes_ok = WriteReg(handle, kRegAccelConfig0, kAccelConfig4g50Hz) &&
+                            WriteReg(handle, kRegPwrMgmt0, kPwrAccelLowNoise);
+            }
+            if (!writes_ok) {
+                ESP_LOGW("HM_IMU", "addr 0x%02X init write failed after retries", addr);
                 i2c_master_bus_rm_device(handle);
                 continue;
             }

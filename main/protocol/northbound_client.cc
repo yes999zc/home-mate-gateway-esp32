@@ -318,6 +318,9 @@ bool NorthboundClient::ConnectAndRun(const std::string& host, uint16_t port) {
                         } else if (frame.type == CoreFrameType::kHelloReject) {
                             ESP_LOGE(kTag, "HelloReject: %s", frame.reason.c_str());
                             close_reason = "hello_reject:" + frame.reason;
+                            if (callbacks_.on_rejected) {
+                                callbacks_.on_rejected(frame.reason);
+                            }
                             stop_requested_.store(true, std::memory_order_release);
                             break;
                         }

@@ -77,6 +77,7 @@ private:
     esp_codec_dev_handle_t input_dev_ = nullptr;
 
     std::mutex ctrl_mutex_;
+    std::mutex tx_mutex_;
 };
 
 }  // namespace hm
