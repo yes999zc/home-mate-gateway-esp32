@@ -7,6 +7,7 @@
 
 #include <driver/gpio.h>
 #include <led_strip.h>
+#include <mutex>
 
 #include "ui/display_interface.h"
 
@@ -27,8 +28,10 @@ public:
     void SetMuteState(bool muted, bool synced) override;
 
 private:
-    void SetRgb(uint8_t r, uint8_t g, uint8_t b);
+    void SetRgbLocked(uint8_t r, uint8_t g, uint8_t b);
+    void ApplyStateLocked();
 
+    std::mutex mutex_;
     HeadlessLedKind kind_ = HeadlessLedKind::kNone;
     gpio_num_t gpio_ = GPIO_NUM_NC;
     led_strip_handle_t strip_ = nullptr;

@@ -40,6 +40,13 @@ NorthboundClient::NorthboundClient() {
 
 NorthboundClient::~NorthboundClient() {
     Disconnect();
+    {
+        std::lock_guard<std::mutex> lock(tx_mutex_);
+        if (sock_ >= 0) {
+            lwip_close(sock_);
+            sock_ = -1;
+        }
+    }
     if (rx_buf_ != nullptr) {
         heap_caps_free(rx_buf_);
         rx_buf_ = nullptr;
@@ -134,14 +141,15 @@ bool NorthboundClient::SendLine(const std::string& json_frame) {
 }
 
 void NorthboundClient::Disconnect() {
+    // Signal ConnectAndRun() to exit and wake any blocked select()/recv() via shutdown().
+    // ConnectAndRun() remains the sole owner of lwip_close(sock_) and connected_/on_disconnected
+    // teardown so foreign threads (e.g., Wi-Fi event task) never race lwip_close() or suppress
+    // AudioPipeline::ResetOnDisconnect().
     stop_requested_.store(true, std::memory_order_release);
     std::lock_guard<std::mutex> lock(tx_mutex_);
     if (sock_ >= 0) {
         lwip_shutdown(sock_, SHUT_RDWR);
-        lwip_close(sock_);
-        sock_ = -1;
     }
-    connected_.store(false, std::memory_order_release);
 }
 
 bool NorthboundClient::ConnectAndRun(const std::string& host, uint16_t port) {
@@ -229,7 +237,11 @@ bool NorthboundClient::ConnectAndRun(const std::string& host, uint16_t port) {
     const std::string hello = EncodeHelloFrame(descriptor_, aec_tail_ms_, auth_token_);
     if (!SendLine(hello)) {
         ESP_LOGW(kTag, "Failed to send Hello frame");
-        Disconnect();
+        std::lock_guard<std::mutex> lock(tx_mutex_);
+        if (sock_ >= 0) {
+            lwip_close(sock_);
+            sock_ = -1;
+        }
         return false;
     }
 
@@ -248,6 +260,11 @@ bool NorthboundClient::ConnectAndRun(const std::string& host, uint16_t port) {
 
         const int ready = lwip_select(fd + 1, &rfds, nullptr, nullptr, &tv);
         const int64_t now = NowMs();
+
+        if (stop_requested_.load(std::memory_order_acquire)) {
+            close_reason = "local_disconnect";
+            break;
+        }
 
         if (ready < 0) {
             close_reason = "select_error";
@@ -282,7 +299,9 @@ bool NorthboundClient::ConnectAndRun(const std::string& host, uint16_t port) {
 
         const ssize_t n = lwip_recv(fd, rx_buf_ + rx_len_, rx_cap_ - rx_len_, 0);
         if (n <= 0) {
-            close_reason = (n == 0) ? "peer_closed" : "recv_error";
+            close_reason = stop_requested_.load(std::memory_order_acquire)
+                               ? "local_disconnect"
+                               : ((n == 0) ? "peer_closed" : "recv_error");
             break;
         }
         rx_len_ += static_cast<size_t>(n);
@@ -359,7 +378,7 @@ bool NorthboundClient::ConnectAndRun(const std::string& host, uint16_t port) {
     rx_len_ = 0;
     ShrinkRxToSteady();
 
-    if (was_connected && callbacks_.on_disconnected) {
+    if ((was_connected || handshake_done) && callbacks_.on_disconnected) {
         callbacks_.on_disconnected(close_reason);
     }
     ESP_LOGW(kTag, "Northbound link closed (%s)", close_reason.c_str());

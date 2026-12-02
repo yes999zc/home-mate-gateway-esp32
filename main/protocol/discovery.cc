@@ -35,12 +35,12 @@ bool IsPrivateLanIpv4(uint32_t ip_be) {
     return false;
 }
 
-bool DiscoverCoreOnLan(uint16_t udp_port, uint32_t timeout_ms, bool has_auth_token,
-                       DiscoveredCore* out) {
+bool DiscoverCoresOnLan(uint16_t udp_port, uint32_t timeout_ms, bool has_auth_token,
+                        std::vector<DiscoveredCore>* out) {
     if (out == nullptr) {
         return false;
     }
-    *out = DiscoveredCore{};
+    out->clear();
 
     const int sock = lwip_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sock < 0) {
@@ -67,7 +67,7 @@ bool DiscoverCoreOnLan(uint16_t udp_port, uint32_t timeout_ms, bool has_auth_tok
     const int64_t start_ms = esp_timer_get_time() / 1000;
     int64_t deadline_ms = start_ms + static_cast<int64_t>(timeout_ms);
 
-    for (int tries = 0; tries < 32; ++tries) {
+    for (int tries = 0; tries < 128; ++tries) {
         const int64_t now_ms = esp_timer_get_time() / 1000;
         const int64_t remain_ms = deadline_ms - now_ms;
         if (remain_ms <= 0) {
@@ -168,15 +168,31 @@ bool DiscoverCoreOnLan(uint16_t udp_port, uint32_t timeout_ms, bool has_auth_tok
 
     lwip_close(sock);
 
-    if (!SelectBestCoreCandidate(candidates, has_auth_token, out)) {
+    if (candidates.empty()) {
         return false;
     }
+    *out = RankCoreCandidates(std::move(candidates), has_auth_token);
+    const DiscoveredCore& top = out->front();
     ESP_LOGI(kTag,
-             "Selected hm-core %s:%u room='%s' id=%s ver=%s open=%d auth=%d exempt=%d (%u candidate(s))",
-             out->host_ip.c_str(), out->gateway_port, out->room_name.c_str(),
-             out->core_id.c_str(), out->version.c_str(),
-             out->voice_gateway_open ? 1 : 0, out->auth_required ? 1 : 0,
-             out->lan_gateway_exempt ? 1 : 0, static_cast<unsigned>(candidates.size()));
+             "Ranked %u LAN Core(s); primary %s:%u room='%s' id=%s ver=%s open=%d auth=%d exempt=%d",
+             static_cast<unsigned>(out->size()), top.host_ip.c_str(), top.gateway_port,
+             top.room_name.c_str(), top.core_id.c_str(), top.version.c_str(),
+             top.voice_gateway_open ? 1 : 0, top.auth_required ? 1 : 0,
+             top.lan_gateway_exempt ? 1 : 0);
+    return true;
+}
+
+bool DiscoverCoreOnLan(uint16_t udp_port, uint32_t timeout_ms, bool has_auth_token,
+                       DiscoveredCore* out) {
+    if (out == nullptr) {
+        return false;
+    }
+    *out = DiscoveredCore{};
+    std::vector<DiscoveredCore> ranked;
+    if (!DiscoverCoresOnLan(udp_port, timeout_ms, has_auth_token, &ranked) || ranked.empty()) {
+        return false;
+    }
+    *out = ranked.front();
     return true;
 }
 

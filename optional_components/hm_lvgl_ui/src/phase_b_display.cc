@@ -17,6 +17,7 @@
 #include "cbin_font.h"
 #include "chrome_dino_sprites.h"
 #include "display_image_decoder.h"
+#include "display_image_rgb565.h"
 #include "hermes_face_64x72.h"
 #include "protocol/image_validator.h"
 #include "touch_ft6336.h"
@@ -689,10 +690,10 @@ bool PhaseBDisplay::ShowDisplayImage(const uint8_t* data, size_t len, uint32_t d
     media_buf_ = decoded.rgb565_buf;
     media_active_ = true;
 
-    const int32_t sw = (LV_HOR_RES * 256) / static_cast<int32_t>(decoded.width);
-    const int32_t sh = (LV_VER_RES * 256) / static_cast<int32_t>(decoded.height);
+    const uint32_t scale =
+        ComputeContainImageScale(LV_HOR_RES, LV_VER_RES, decoded.width, decoded.height);
     lv_image_set_src(preview_img_, &media_dsc_);
-    lv_image_set_scale(preview_img_, std::min(sw, sh));  // contain without cropping
+    lv_image_set_scale(preview_img_, scale);  // contain without cropping or extreme upscale
     lv_obj_center(preview_img_);
     lv_obj_remove_flag(preview_overlay_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(preview_overlay_);

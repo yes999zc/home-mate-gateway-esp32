@@ -39,13 +39,14 @@ HeadlessLedUi::HeadlessLedUi(HeadlessLedKind kind, gpio_num_t gpio)
             strip_ = nullptr;
             kind_ = HeadlessLedKind::kNone;
         } else {
-            SetRgb(4, 12, 16);
+            SetRgbLocked(4, 12, 16);
             ESP_LOGI(kTag, "Headless WS2812 status LED ready on GPIO%d", static_cast<int>(gpio_));
         }
     }
 }
 
 HeadlessLedUi::~HeadlessLedUi() {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (strip_ != nullptr) {
         led_strip_clear(strip_);
         led_strip_del(strip_);
@@ -53,7 +54,7 @@ HeadlessLedUi::~HeadlessLedUi() {
     }
 }
 
-void HeadlessLedUi::SetRgb(uint8_t r, uint8_t g, uint8_t b) {
+void HeadlessLedUi::SetRgbLocked(uint8_t r, uint8_t g, uint8_t b) {
     if (kind_ == HeadlessLedKind::kGpio) {
         gpio_set_level(gpio_, (r > 0 || g > 0 || b > 0) ? 1 : 0);
     } else if (kind_ == HeadlessLedKind::kWs2812 && strip_ != nullptr) {
@@ -62,31 +63,37 @@ void HeadlessLedUi::SetRgb(uint8_t r, uint8_t g, uint8_t b) {
     }
 }
 
-void HeadlessLedUi::SetAssistantState(const std::string& state) {
-    last_state_ = state;
-    if (muted_ || state == "muted") {
-        SetRgb(28, 0, 0);  // muted red
+void HeadlessLedUi::ApplyStateLocked() {
+    if (muted_ || last_state_ == "muted") {
+        SetRgbLocked(28, 0, 0);  // muted red
         return;
     }
-    if (state == "wake" || state == "listening") {
-        SetRgb(0, 36, 12);  // bright green
-    } else if (state == "thinking") {
-        SetRgb(32, 20, 0);  // warm amber
-    } else if (state == "speaking") {
-        SetRgb(0, 18, 40);  // calm blue
-    } else if (state == "music") {
-        SetRgb(24, 6, 36);  // soft purple
-    } else if (state == "error") {
-        SetRgb(48, 0, 0);   // alert red
+    if (last_state_ == "wake" || last_state_ == "listening") {
+        SetRgbLocked(0, 36, 12);  // bright green
+    } else if (last_state_ == "thinking") {
+        SetRgbLocked(32, 20, 0);  // warm amber
+    } else if (last_state_ == "speaking") {
+        SetRgbLocked(0, 18, 40);  // calm blue
+    } else if (last_state_ == "music") {
+        SetRgbLocked(24, 6, 36);  // soft purple
+    } else if (last_state_ == "error") {
+        SetRgbLocked(48, 0, 0);   // alert red
     } else {
-        SetRgb(2, 8, 10);   // idle dim cyan
+        SetRgbLocked(2, 8, 10);   // idle dim cyan
     }
+}
+
+void HeadlessLedUi::SetAssistantState(const std::string& state) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    last_state_ = state;
+    ApplyStateLocked();
 }
 
 void HeadlessLedUi::SetMuteState(bool muted, bool synced) {
     (void)synced;
+    std::lock_guard<std::mutex> lock(mutex_);
     muted_ = muted;
-    SetAssistantState(last_state_);
+    ApplyStateLocked();
 }
 
 }  // namespace hm

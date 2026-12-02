@@ -9,6 +9,8 @@
 #include <esp_log.h>
 #include <lvgl.h>
 
+#include "display_image_rgb565.h"
+
 #define LODEPNG_NO_COMPILE_CPP
 #include <src/libs/lodepng/lodepng.h>
 #include <src/libs/tjpgd/tjpgd.h>
@@ -18,12 +20,6 @@ namespace hm {
 namespace {
 constexpr const char* kTag = "HM_IMG_DEC";
 constexpr size_t kTjpgdWorkbufSize = 4096;
-
-inline uint16_t PackRgb565(uint8_t r, uint8_t g, uint8_t b) {
-    return static_cast<uint16_t>(((static_cast<uint16_t>(r) & 0xF8U) << 8) |
-                                 ((static_cast<uint16_t>(g) & 0xFCU) << 3) |
-                                 (static_cast<uint16_t>(b) >> 3));
-}
 
 struct JpegMemCtx {
     const uint8_t* src = nullptr;
@@ -53,25 +49,9 @@ int JpegRgb565Output(JDEC* jd, void* bitmap, JRECT* rect) {
     if (ctx == nullptr || ctx->dst_rgb565 == nullptr || bitmap == nullptr || rect == nullptr) {
         return 0;
     }
-    const uint8_t* p = static_cast<const uint8_t*>(bitmap);
-    const uint32_t rect_w = static_cast<uint32_t>(rect->right - rect->left + 1);
-    for (uint32_t y = rect->top; y <= rect->bottom; ++y) {
-        if (y >= ctx->dst_h) {
-            p += rect_w * 3;
-            continue;
-        }
-        uint16_t* row = ctx->dst_rgb565 + y * ctx->dst_w;
-        for (uint32_t x = rect->left; x <= rect->right; ++x) {
-            // LVGL's tjpgd (JD_FORMAT == 0) emits B, G, R bytes per pixel.
-            const uint8_t b = p[0];
-            const uint8_t g = p[1];
-            const uint8_t r = p[2];
-            p += 3;
-            if (x < ctx->dst_w) {
-                row[x] = PackRgb565(r, g, b);
-            }
-        }
-    }
+    BlitTjpgdBgr888RectToRgb565(static_cast<const uint8_t*>(bitmap), rect->left, rect->top,
+                                rect->right, rect->bottom, ctx->dst_rgb565, ctx->dst_w,
+                                ctx->dst_h);
     return 1;
 }
 
@@ -117,21 +97,9 @@ bool DecodePngToRgb565(const uint8_t* data, size_t len, const ValidatedImage& me
         return false;
     }
 
-    auto* dst = reinterpret_cast<uint16_t*>(rgb565_raw);
-    const uint8_t* src = decoded->data;
-    const uint32_t stride = decoded->header.stride;
-    for (uint32_t y = 0; y < h; ++y) {
-        const uint8_t* srow = src + y * stride;
-        uint16_t* drow = dst + y * w;
-        for (uint32_t x = 0; x < w; ++x) {
-            // lodepng_decode32 emits R, G, B, A; composite onto black preview backdrop.
-            const uint32_t a = srow[x * 4 + 3];
-            const uint8_t r = static_cast<uint8_t>((srow[x * 4 + 0] * a) / 255U);
-            const uint8_t g = static_cast<uint8_t>((srow[x * 4 + 1] * a) / 255U);
-            const uint8_t b = static_cast<uint8_t>((srow[x * 4 + 2] * a) / 255U);
-            drow[x] = PackRgb565(r, g, b);
-        }
-    }
+    // LVGL's patched lodepng writes tightly packed 4*w RGBA bytes/row (ignoring any >4 stride align).
+    ConvertRgba8888ToRgb565OnBlack(decoded->data, w, h, w * 4U,
+                                   reinterpret_cast<uint16_t*>(rgb565_raw));
 
     lv_draw_buf_destroy(decoded);
     out->rgb565_buf = rgb565_raw;

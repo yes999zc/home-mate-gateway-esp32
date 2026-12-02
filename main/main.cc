@@ -474,8 +474,8 @@ private:
                     tv.tv_sec = static_cast<time_t>(f.ts_ms / 1000ULL);
                     tv.tv_usec = static_cast<suseconds_t>((f.ts_ms % 1000ULL) * 1000ULL);
                     settimeofday(&tv, nullptr);
+                    if (disp) disp->SetTimeMs(f.ts_ms);
                 }
-                if (disp) disp->SetTimeMs(f.ts_ms);
                 break;
             }
 
@@ -512,19 +512,22 @@ private:
                 continue;
             }
 
-            std::string host = settings_.core_host;
-            uint16_t port = settings_.core_port;
-
-            if (host.empty()) {
-                hm::DiscoveredCore found;
-                if (hm::DiscoverCoreOnLan(CONFIG_HM_DISCOVERY_UDP_PORT, 2000,
-                                          !settings_.auth_token.empty(), &found)) {
-                    host = found.host_ip;
-                    port = found.gateway_port;
+            std::vector<hm::DiscoveredCore> targets;
+            if (!settings_.core_host.empty()) {
+                hm::DiscoveredCore pinned;
+                pinned.host_ip = settings_.core_host;
+                pinned.gateway_port = settings_.core_port;
+                targets.push_back(std::move(pinned));
+            } else {
+                if (hm::DiscoverCoresOnLan(CONFIG_HM_DISCOVERY_UDP_PORT, 2000,
+                                           !settings_.auth_token.empty(), &targets) &&
+                    !targets.empty()) {
                     core_discovered_.store(true);
                     UpdateLinkVisual();
                     UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kNet, "DISC",
-                                             "发现 Core %s", host.c_str());
+                                             "发现 %u 个 Core，首选 %s",
+                                             static_cast<unsigned>(targets.size()),
+                                             targets.front().host_ip.c_str());
                 } else {
                     core_discovered_.store(false);
                     UpdateLinkVisual();
@@ -533,45 +536,61 @@ private:
                 }
             }
 
-            bool rejected = false;
-            hm::NorthboundClient::Callbacks cbs;
-            cbs.on_connected = [this](uint64_t /*gen*/) {
-                core_discovered_.store(true);
-                UpdateLinkVisual();
-                SendInitialReports();
-                UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kNet, "CORE", "已连接 Core");
-            };
-            cbs.on_disconnected = [this](const std::string& reason) {
-                requested_full_duplex_.store(false, std::memory_order_release);
-                audio_->ResetOnDisconnect();
-                UpdateLinkVisual();
-                UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
-                                         "断开: %s", reason.c_str());
-            };
-            cbs.on_rejected = [this, &rejected](const std::string& reason) {
-                rejected = true;
-                UpdateLinkVisual();
-                if (reason == "unauthorized") {
-                    UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
-                                             "未授权，请配置 Core 令牌");
-                } else {
-                    UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
-                                             "连接被拒: %s", reason.c_str());
+            bool any_connected = false;
+            bool any_rejected = false;
+            for (const auto& target : targets) {
+                if (!wifi_.IsConnected()) {
+                    break;
                 }
-            };
-            cbs.on_frame = [this](const hm::CoreFrame& frame) { HandleCoreFrame(frame); };
-            cbs.build_keepalive_frame = [this]() {
-                return hm::EncodeEchoHealthFrame(
-                    device_id_, hm::EchoHealthToString(audio_->CurrentEchoHealth()),
-                    audio_->EchoDegradedMs());
-            };
+                bool rejected = false;
+                hm::NorthboundClient::Callbacks cbs;
+                cbs.on_connected = [this](uint64_t /*gen*/) {
+                    core_discovered_.store(true);
+                    UpdateLinkVisual();
+                    SendInitialReports();
+                    UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kNet, "CORE",
+                                             "已连接 Core");
+                };
+                cbs.on_disconnected = [this](const std::string& reason) {
+                    requested_full_duplex_.store(false, std::memory_order_release);
+                    audio_->ResetOnDisconnect();
+                    UpdateLinkVisual();
+                    UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
+                                             "断开: %s", reason.c_str());
+                };
+                cbs.on_rejected = [this, &rejected](const std::string& reason) {
+                    rejected = true;
+                    UpdateLinkVisual();
+                    if (reason == "unauthorized") {
+                        UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
+                                                 "未授权，尝试下一 Core 或配置令牌");
+                    } else {
+                        UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
+                                                 "连接被拒: %s", reason.c_str());
+                    }
+                };
+                cbs.on_frame = [this](const hm::CoreFrame& frame) { HandleCoreFrame(frame); };
+                cbs.build_keepalive_frame = [this]() {
+                    return hm::EncodeEchoHealthFrame(
+                        device_id_, hm::EchoHealthToString(audio_->CurrentEchoHealth()),
+                        audio_->EchoDegradedMs());
+                };
 
-            const std::optional<uint32_t> aec_tail =
-                board_->SupportsFullDuplex() ? std::optional<uint32_t>(120) : std::nullopt;
-            client_.Configure(BuildDescriptor(), aec_tail, settings_.auth_token, std::move(cbs));
-            client_.ConnectAndRun(host, port);
+                const std::optional<uint32_t> aec_tail =
+                    board_->SupportsFullDuplex() ? std::optional<uint32_t>(120) : std::nullopt;
+                client_.Configure(BuildDescriptor(), aec_tail, settings_.auth_token,
+                                  std::move(cbs));
+                const bool ok = client_.ConnectAndRun(target.host_ip, target.gateway_port);
+                if (ok) {
+                    any_connected = true;
+                    break;
+                }
+                if (rejected) {
+                    any_rejected = true;
+                }
+            }
 
-            vTaskDelay(pdMS_TO_TICKS(rejected ? 6000 : 2000));
+            vTaskDelay(pdMS_TO_TICKS((!any_connected && any_rejected) ? 6000 : 2000));
         }
     }
 

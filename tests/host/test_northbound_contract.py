@@ -324,6 +324,31 @@ int main() {
 
         // Empty list returns false.
         assert(!hm::SelectBestCoreCandidate({}, false, &picked));
+
+        // RankCoreCandidates preserves arrival order within score tiers for failover.
+        hm::DiscoveredCore open_exempt_2 = open_exempt;
+        open_exempt_2.host_ip = "192.0.2.13";
+        hm::DiscoveredCore auth_only_2 = auth_only;
+        auth_only_2.host_ip = "192.0.2.14";
+
+        const auto no_tok_ranked = hm::RankCoreCandidates(
+            {closed, auth_only, open_exempt, auth_only_2, open_exempt_2}, false);
+        assert(no_tok_ranked.size() == 5);
+        assert(no_tok_ranked[0].host_ip == "192.0.2.12");  // score 3 (1st)
+        assert(no_tok_ranked[1].host_ip == "192.0.2.13");  // score 3 (2nd)
+        assert(no_tok_ranked[2].host_ip == "192.0.2.11");  // score 2 (1st)
+        assert(no_tok_ranked[3].host_ip == "192.0.2.14");  // score 2 (2nd)
+        assert(no_tok_ranked[4].host_ip == "192.0.2.10");  // score 1
+
+        // With token provisioned, all open cores tie at score 3 and keep arrival order,
+        // enabling automatic failover across open cores if the first rejects the token.
+        const auto tok_ranked = hm::RankCoreCandidates(
+            {closed, auth_only, open_exempt, auth_only_2}, true);
+        assert(tok_ranked.size() == 4);
+        assert(tok_ranked[0].host_ip == "192.0.2.11");
+        assert(tok_ranked[1].host_ip == "192.0.2.12");
+        assert(tok_ranked[2].host_ip == "192.0.2.14");
+        assert(tok_ranked[3].host_ip == "192.0.2.10");
     }
 
     std::cout << "test_northbound_contract: ALL PASSED\n";

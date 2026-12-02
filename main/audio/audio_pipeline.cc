@@ -367,6 +367,14 @@ void AudioPipeline::RunFetchLoop() {
     int subframes = 0;
 
     while (running_.load(std::memory_order_acquire)) {
+        // Apply deferred DuplexEchoGate reset immediately (even while idle/muted in half-duplex)
+        // so echo_health keepalives never report stale S2S health after leaving full-duplex.
+        if (echo_gate_reset_pending_.exchange(false, std::memory_order_acq_rel)) {
+            echo_gate_.Reset();
+            last_echo_health_.store(EchoHealthState::kIdle, std::memory_order_release);
+            echo_degraded_ms_.store(0, std::memory_order_relaxed);
+        }
+
         AfeFetchFrame frame;
         if (!afe_.Fetch(&frame, 100)) {
             continue;
@@ -406,11 +414,6 @@ void AudioPipeline::RunFetchLoop() {
         ++subframes;
 
         while (block_pcm.size() >= kUplinkBlockSamples) {
-            if (echo_gate_reset_pending_.exchange(false, std::memory_order_acq_rel)) {
-                echo_gate_.Reset();
-                last_echo_health_.store(EchoHealthState::kIdle, std::memory_order_release);
-                echo_degraded_ms_.store(0, std::memory_order_relaxed);
-            }
             const bool is_full = full_duplex_.load(std::memory_order_acquire);
             std::optional<bool> echo_gated_field = std::nullopt;
 

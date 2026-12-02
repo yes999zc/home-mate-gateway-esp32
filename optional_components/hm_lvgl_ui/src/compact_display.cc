@@ -12,6 +12,7 @@
 
 #include "cbin_font.h"
 #include "display_image_decoder.h"
+#include "display_image_rgb565.h"
 #include "protocol/image_validator.h"
 
 namespace hm {
@@ -286,10 +287,10 @@ bool CompactDisplay::ShowDisplayImage(const uint8_t* data, size_t len, uint32_t 
     media_dsc_.data_size = decoded.byte_size;
 
     media_buf_ = decoded.rgb565_buf;
-    const int32_t sw = (panel_->width() * 256) / static_cast<int32_t>(decoded.width);
-    const int32_t sh = (panel_->height() * 256) / static_cast<int32_t>(decoded.height);
+    const uint32_t scale =
+        ComputeContainImageScale(panel_->width(), panel_->height(), decoded.width, decoded.height);
     lv_image_set_src(preview_img_, &media_dsc_);
-    lv_image_set_scale(preview_img_, std::min(sw, sh));
+    lv_image_set_scale(preview_img_, scale);
     lv_obj_center(preview_img_);
     lv_obj_remove_flag(preview_overlay_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(preview_overlay_);

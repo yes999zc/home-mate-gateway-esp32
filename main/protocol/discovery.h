@@ -5,6 +5,7 @@
 #ifndef HM_PROTOCOL_DISCOVERY_H_
 #define HM_PROTOCOL_DISCOVERY_H_
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -35,6 +36,18 @@ inline int ScoreCoreCandidate(const DiscoveredCore& c, bool has_auth_token) {
     return auth_ok ? 3 : 2;
 }
 
+// Pure host-testable stable ranking: orders candidates from highest to lowest score
+// while preserving first-seen order within ties so failover tries every reachable Core.
+inline std::vector<DiscoveredCore> RankCoreCandidates(std::vector<DiscoveredCore> candidates,
+                                                      bool has_auth_token) {
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [has_auth_token](const DiscoveredCore& a, const DiscoveredCore& b) {
+                         return ScoreCoreCandidate(a, has_auth_token) >
+                                ScoreCoreCandidate(b, has_auth_token);
+                     });
+    return candidates;
+}
+
 // Pure host-testable selector: picks the highest-ranked candidate (first seen wins ties).
 inline bool SelectBestCoreCandidate(const std::vector<DiscoveredCore>& candidates,
                                     bool has_auth_token,
@@ -42,16 +55,8 @@ inline bool SelectBestCoreCandidate(const std::vector<DiscoveredCore>& candidate
     if (out == nullptr || candidates.empty()) {
         return false;
     }
-    size_t best_idx = 0;
-    int best_score = ScoreCoreCandidate(candidates[0], has_auth_token);
-    for (size_t i = 1; i < candidates.size(); ++i) {
-        const int s = ScoreCoreCandidate(candidates[i], has_auth_token);
-        if (s > best_score) {
-            best_score = s;
-            best_idx = i;
-        }
-    }
-    *out = candidates[best_idx];
+    const std::vector<DiscoveredCore> ranked = RankCoreCandidates(candidates, has_auth_token);
+    *out = ranked.front();
     return true;
 }
 
@@ -61,7 +66,11 @@ bool IsPrivateLanIpv4(uint32_t ip_be);
 
 // Broadcasts {"type":"home_mate_discover"} on UDP `udp_port` (default 8933),
 // collects valid `home_mate_beacon` replies across a short multi-Core window,
-// and picks the best connectable LAN Core.
+// and returns all discovered Cores sorted by connectability (highest first).
+bool DiscoverCoresOnLan(uint16_t udp_port, uint32_t timeout_ms, bool has_auth_token,
+                        std::vector<DiscoveredCore>* out);
+
+// Convenience wrapper returning only the top-ranked discovered Core.
 bool DiscoverCoreOnLan(uint16_t udp_port, uint32_t timeout_ms, bool has_auth_token,
                        DiscoveredCore* out);
 
