@@ -130,8 +130,25 @@ bool ParseCoreFrame(const char* json_line, size_t len, CoreFrame* out);
 
 // Validate PlayBegin / Play `audio.format` before feeding the PCM resampler.
 // - Streaming (`is_stream == true`, PlayBegin): accepts "", "pcm_s16le", "s16le".
-// - Whole-clip (`is_stream == false`, Play): also accepts "wav" (RIFF header stripped).
+// - Whole-clip (`is_stream == false`, Play): also accepts "wav" (RIFF header parsed).
 bool IsSupportedPlaybackAudioFormat(const std::string& format, bool is_stream);
+
+// Strict host-testable RIFF/WAVE PCM s16le container parser.
+// - If `bytes` does not begin with "RIFF"..."WAVE":
+//     * when `require_wav == false`: returns true with `is_wav = false`, full slice as PCM.
+//     * when `require_wav == true`: returns false with error "missing_wav_header".
+// - If `bytes` begins with "RIFF"..."WAVE": requires valid PCM (format==1), 16-bit,
+//   1..2 channels, 8000..48000 Hz in the "fmt " subchunk plus a "data" subchunk.
+struct ParsedWavPcm16 {
+    bool is_wav = false;
+    uint32_t sample_rate = 0;
+    uint16_t channels = 0;
+    size_t data_offset = 0;
+    size_t data_bytes = 0;
+    std::string error;
+};
+
+bool ParseWavPcm16(const uint8_t* bytes, size_t len, bool require_wav, ParsedWavPcm16* out);
 
 // --- Gateway -> Core frame builders (returns compact JSON, no trailing \n) --
 

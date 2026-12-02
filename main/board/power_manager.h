@@ -55,6 +55,7 @@ public:
             ESP_LOGW("HM_PWR", "ADC unit init failed; battery sense disabled");
         }
 
+        SampleChargingPin();
         ReadAdcOnce();
 
         esp_timer_create_args_t targs = {};
@@ -80,8 +81,15 @@ public:
         }
     }
 
+    bool HasValidReading() const {
+        return has_valid_reading_.load(std::memory_order_acquire);
+    }
+
     bool IsCharging() const {
-        if (battery_level_.load(std::memory_order_relaxed) >= 100) return false;
+        if (has_valid_reading_.load(std::memory_order_acquire) &&
+            battery_level_.load(std::memory_order_relaxed) >= 100) {
+            return false;
+        }
         return is_charging_.load(std::memory_order_relaxed);
     }
 
@@ -90,11 +98,20 @@ public:
     }
 
 private:
+    bool SampleChargingPin() {
+        if (cfg_.charging_pin == GPIO_NUM_NC) {
+            return false;
+        }
+        const int lvl = gpio_get_level(cfg_.charging_pin);
+        const bool chg = cfg_.charging_active_low ? (lvl == 0) : (lvl == 1);
+        const bool prev = is_charging_.exchange(chg, std::memory_order_relaxed);
+        return prev != chg;
+    }
+
     void Tick() {
-        if (cfg_.charging_pin != GPIO_NUM_NC) {
-            const int lvl = gpio_get_level(cfg_.charging_pin);
-            const bool chg = cfg_.charging_active_low ? (lvl == 0) : (lvl == 1);
-            is_charging_.store(chg, std::memory_order_relaxed);
+        if (SampleChargingPin()) {
+            ReadAdcOnce();
+            return;
         }
         if (samples_.size() < 3 || (++ticks_ % 60) == 0) {
             ReadAdcOnce();
@@ -125,13 +142,15 @@ private:
             pct = ((avg - cfg_.adc_min) * 100U) / (cfg_.adc_max - cfg_.adc_min);
         }
         battery_level_.store(pct, std::memory_order_relaxed);
+        has_valid_reading_.store(true, std::memory_order_release);
     }
 
     Config cfg_;
     adc_oneshot_unit_handle_t adc_handle_ = nullptr;
     esp_timer_handle_t timer_ = nullptr;
     std::vector<uint16_t> samples_;
-    std::atomic<uint32_t> battery_level_{80};
+    std::atomic<bool> has_valid_reading_{false};
+    std::atomic<uint32_t> battery_level_{0};
     std::atomic<bool> is_charging_{false};
     int ticks_ = 0;
 };

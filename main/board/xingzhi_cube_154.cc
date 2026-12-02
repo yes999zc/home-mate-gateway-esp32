@@ -96,7 +96,7 @@ public:
     AudioCodec* GetAudioCodec() override { return codec_.get(); }
     DisplayInterface* GetDisplay() override { return display_.get(); }
 
-    bool HasBattery() const override { return power_ != nullptr; }
+    bool HasBattery() const override { return power_ != nullptr && power_->HasValidReading(); }
     uint8_t GetBatteryLevel() const override { return power_ ? power_->GetBatteryLevel() : 0; }
     bool IsCharging() const override { return power_ && power_->IsCharging(); }
 

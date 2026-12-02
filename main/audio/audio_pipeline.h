@@ -61,8 +61,11 @@ public:
     void BeginStreamPlay(const std::string& task_id, uint32_t sample_rate, uint16_t channels);
     void PushStreamChunk(const std::string& task_id, uint64_t seq, const std::string& audio_b64);
     void EndStreamPlay(const std::string& task_id);
-    void PlayWholeAudio(const std::string& task_id, uint32_t sample_rate, uint16_t channels,
-                        const std::string& audio_b64);
+    // Returns false and populates `error_detail` (without clobbering active playback)
+    // if base64 decoding or RIFF/WAVE PCM16 validation fails.
+    bool PlayWholeAudio(const std::string& task_id, const std::string& format, uint32_t sample_rate,
+                        uint16_t channels, const std::string& audio_b64,
+                        std::string* error_detail = nullptr);
     void StopPlay(const std::string& task_id, bool flush);
 
     // Full teardown on TCP disconnect/EOF (clears all queued playback without hanging).

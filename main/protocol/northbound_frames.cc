@@ -312,6 +312,98 @@ bool IsSupportedPlaybackAudioFormat(const std::string& format, bool is_stream) {
     return false;
 }
 
+bool ParseWavPcm16(const uint8_t* bytes, size_t len, bool require_wav, ParsedWavPcm16* out) {
+    if (out == nullptr) {
+        return false;
+    }
+    *out = ParsedWavPcm16{};
+    if (bytes == nullptr || len == 0) {
+        out->error = "empty_audio_payload";
+        return false;
+    }
+
+    const bool has_riff =
+        (len >= 12) && (std::memcmp(bytes, "RIFF", 4) == 0) &&
+        (std::memcmp(bytes + 8, "WAVE", 4) == 0);
+    if (!has_riff) {
+        if (require_wav) {
+            out->error = "missing_wav_header";
+            return false;
+        }
+        out->is_wav = false;
+        out->data_offset = 0;
+        out->data_bytes = len & ~static_cast<size_t>(1);
+        return true;
+    }
+
+    bool found_fmt = false;
+    bool found_data = false;
+    uint16_t audio_fmt = 0;
+    uint16_t channels = 0;
+    uint32_t sample_rate = 0;
+    uint16_t bits_per_sample = 0;
+    size_t data_offset = 0;
+    size_t data_bytes = 0;
+
+    size_t pos = 12;
+    while (pos + 8 <= len) {
+        uint32_t chunk_sz = 0;
+        std::memcpy(&chunk_sz, bytes + pos + 4, 4);
+        const size_t body_off = pos + 8;
+        if (std::memcmp(bytes + pos, "fmt ", 4) == 0) {
+            if (chunk_sz < 16 || body_off + 16 > len) {
+                out->error = "truncated_wav_fmt";
+                return false;
+            }
+            std::memcpy(&audio_fmt, bytes + body_off + 0, 2);
+            std::memcpy(&channels, bytes + body_off + 2, 2);
+            std::memcpy(&sample_rate, bytes + body_off + 4, 4);
+            std::memcpy(&bits_per_sample, bytes + body_off + 14, 2);
+            found_fmt = true;
+        } else if (std::memcmp(bytes + pos, "data", 4) == 0) {
+            data_offset = body_off;
+            const size_t avail = len - body_off;
+            data_bytes = (chunk_sz == 0 || static_cast<size_t>(chunk_sz) > avail)
+                             ? avail
+                             : static_cast<size_t>(chunk_sz);
+            found_data = true;
+            if (found_fmt) {
+                break;
+            }
+        }
+        const size_t step = 8 + static_cast<size_t>(chunk_sz) + (chunk_sz & 1U);
+        if (step < 8 || step > len - pos) {
+            break;
+        }
+        pos += step;
+    }
+
+    if (!found_fmt) {
+        out->error = "missing_wav_fmt";
+        return false;
+    }
+    if (audio_fmt != 1 || bits_per_sample != 16) {
+        out->error = "unsupported_wav_codec";
+        return false;
+    }
+    if (channels < 1 || channels > 2 || sample_rate < 8000 || sample_rate > 48000) {
+        out->error = "unsupported_wav_params";
+        return false;
+    }
+    if (!found_data) {
+        out->error = "missing_wav_data";
+        return false;
+    }
+
+    const size_t frame_bytes = static_cast<size_t>(channels) * sizeof(int16_t);
+    out->is_wav = true;
+    out->sample_rate = sample_rate;
+    out->channels = channels;
+    out->data_offset = data_offset;
+    out->data_bytes = data_bytes - (data_bytes % frame_bytes);
+    return true;
+}
+
 std::string EncodeHelloFrame(const HelloDeviceDescriptor& dev,
                              std::optional<uint32_t> aec_tail_ms,
                              const std::string& auth_token) {

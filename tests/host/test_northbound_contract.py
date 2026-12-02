@@ -158,6 +158,78 @@ int main() {
     CheckFieldEq(root, "detail", "unsupported_audio_format:mp3");
     cJSON_Delete(root);
 
+    // 6c. Strict RIFF/WAVE PCM16 parser (ParseWavPcm16)
+    auto build_wav = [](uint16_t audio_fmt, uint16_t ch, uint32_t rate, uint16_t bps,
+                        bool with_junk, bool with_data, size_t pcm_len) {
+        std::vector<uint8_t> w = {'R','I','F','F', 0,0,0,0, 'W','A','V','E'};
+        auto push_u16 = [&](uint16_t v) {
+            w.push_back(static_cast<uint8_t>(v & 0xFF));
+            w.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+        };
+        auto push_u32 = [&](uint32_t v) {
+            w.push_back(static_cast<uint8_t>(v & 0xFF));
+            w.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+            w.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+            w.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+        };
+        if (with_junk) {
+            w.insert(w.end(), {'J','U','N','K'});
+            push_u32(3);  // odd size to verify pad-byte handling
+            w.insert(w.end(), {1, 2, 3, 0});
+        }
+        w.insert(w.end(), {'f','m','t',' '});
+        push_u32(16);
+        push_u16(audio_fmt);
+        push_u16(ch);
+        push_u32(rate);
+        push_u32(rate * ch * (bps / 8));
+        push_u16(static_cast<uint16_t>(ch * (bps / 8)));
+        push_u16(bps);
+        if (with_data) {
+            w.insert(w.end(), {'d','a','t','a'});
+            push_u32(static_cast<uint32_t>(pcm_len));
+            for (size_t i = 0; i < pcm_len; ++i) w.push_back(static_cast<uint8_t>(i & 0xFF));
+        }
+        return w;
+    };
+    hm::ParsedWavPcm16 wav;
+    // Valid 16 kHz mono PCM16 WAV with odd-length JUNK chunk before fmt/data
+    auto w16 = build_wav(1, 1, 16000, 16, true, true, 160);
+    assert(hm::ParseWavPcm16(w16.data(), w16.size(), true, &wav));
+    assert(wav.is_wav && wav.sample_rate == 16000 && wav.channels == 1 && wav.data_bytes == 160);
+
+    // Valid 44.1 kHz stereo PCM16 WAV
+    auto w44 = build_wav(1, 2, 44100, 16, false, true, 100);
+    assert(hm::ParseWavPcm16(w44.data(), w44.size(), true, &wav));
+    assert(wav.is_wav && wav.sample_rate == 44100 && wav.channels == 2 && wav.data_bytes == 100);
+
+    // IEEE float WAV (audio_fmt == 3) rejected
+    auto w_float = build_wav(3, 1, 24000, 32, false, true, 64);
+    assert(!hm::ParseWavPcm16(w_float.data(), w_float.size(), true, &wav));
+    assert(wav.error == "unsupported_wav_codec");
+
+    // 8-bit PCM WAV rejected
+    auto w_8bit = build_wav(1, 1, 16000, 8, false, true, 64);
+    assert(!hm::ParseWavPcm16(w_8bit.data(), w_8bit.size(), true, &wav));
+    assert(wav.error == "unsupported_wav_codec");
+
+    // 6-channel WAV rejected
+    auto w_6ch = build_wav(1, 6, 48000, 16, false, true, 96);
+    assert(!hm::ParseWavPcm16(w_6ch.data(), w_6ch.size(), true, &wav));
+    assert(wav.error == "unsupported_wav_params");
+
+    // WAV missing data chunk rejected
+    auto w_nodata = build_wav(1, 1, 24000, 16, false, false, 0);
+    assert(!hm::ParseWavPcm16(w_nodata.data(), w_nodata.size(), true, &wav));
+    assert(wav.error == "missing_wav_data");
+
+    // Raw non-RIFF bytes: accepted when require_wav=false, rejected when require_wav=true
+    std::vector<uint8_t> raw_pcm = {0x01, 0x02, 0x03, 0x04, 0x05};
+    assert(hm::ParseWavPcm16(raw_pcm.data(), raw_pcm.size(), false, &wav));
+    assert(!wav.is_wav && wav.data_offset == 0 && wav.data_bytes == 4);
+    assert(!hm::ParseWavPcm16(raw_pcm.data(), raw_pcm.size(), true, &wav));
+    assert(wav.error == "missing_wav_header");
+
     // 7. ImageHeaderValidator (mirrors hm-core Phase 4 validator)
     // Valid PNG 480x320
     std::vector<uint8_t> png = {0x89,'P','N','G',0x0D,0x0A,0x1A,0x0A, 0,0,0,13, 'I','H','D','R',

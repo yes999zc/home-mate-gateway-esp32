@@ -118,39 +118,11 @@ void AudioPipeline::EnqueueDecodedPcm(const std::string& task_id, const uint8_t*
     if (raw_bytes == nullptr || byte_len < 2) {
         return;
     }
-    // Strip RIFF/WAVE header cleanly by scanning for the "data" subchunk
-    // (handles extended WAVs with LIST/INFO/JUNK chunks before PCM data).
-    size_t offset = 0;
-    size_t pcm_limit = byte_len;
-    if (byte_len >= 12 && std::memcmp(raw_bytes, "RIFF", 4) == 0 &&
-        std::memcmp(raw_bytes + 8, "WAVE", 4) == 0) {
-        size_t pos = 12;
-        bool found_data = false;
-        while (pos + 8 <= byte_len) {
-            uint32_t chunk_sz = 0;
-            std::memcpy(&chunk_sz, raw_bytes + pos + 4, 4);
-            if (std::memcmp(raw_bytes + pos, "data", 4) == 0) {
-                offset = pos + 8;
-                pcm_limit = std::min(byte_len, offset + static_cast<size_t>(chunk_sz));
-                found_data = true;
-                break;
-            }
-            const size_t step = 8 + static_cast<size_t>(chunk_sz) + (chunk_sz & 1U);
-            if (step < 8 || pos + step > byte_len) {
-                break;
-            }
-            pos += step;
-        }
-        if (!found_data && byte_len >= 44) {
-            offset = 44;
-        }
-    }
-    const size_t pcm_bytes =
-        (pcm_limit > offset) ? ((pcm_limit - offset) & ~static_cast<size_t>(1)) : 0;
+    const size_t pcm_bytes = byte_len & ~static_cast<size_t>(1);
     if (pcm_bytes == 0) {
         return;
     }
-    const int16_t* samples = reinterpret_cast<const int16_t*>(raw_bytes + offset);
+    const int16_t* samples = reinterpret_cast<const int16_t*>(raw_bytes);
     const size_t sample_count = pcm_bytes / sizeof(int16_t);
 
     PlayPcmBlock block;
@@ -210,14 +182,45 @@ void AudioPipeline::EndStreamPlay(const std::string& task_id) {
     }
 }
 
-void AudioPipeline::PlayWholeAudio(const std::string& task_id, uint32_t sample_rate,
-                                   uint16_t channels, const std::string& audio_b64) {
-    BeginStreamPlay(task_id, sample_rate, channels);
+bool AudioPipeline::PlayWholeAudio(const std::string& task_id, const std::string& format,
+                                   uint32_t sample_rate, uint16_t channels,
+                                   const std::string& audio_b64, std::string* error_detail) {
+    // Validate base64 and RIFF/WAVE PCM16 BEFORE clobbering active playback or sending device_confirmed.
     std::vector<uint8_t> decoded;
-    if (Base64Decode(audio_b64, &decoded)) {
-        EnqueueDecodedPcm(task_id, decoded.data(), decoded.size());
+    if (!Base64Decode(audio_b64, &decoded) || decoded.empty()) {
+        if (error_detail != nullptr) {
+            *error_detail = "invalid_audio_b64";
+        }
+        ESP_LOGW(kTag, "Rejecting Play %s: invalid or empty audio_b64", task_id.c_str());
+        return false;
+    }
+
+    bool require_wav = false;
+    if (format.size() == 3) {
+        std::string lower = format;
+        for (char& c : lower) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        require_wav = (lower == "wav");
+    }
+
+    ParsedWavPcm16 parsed;
+    if (!ParseWavPcm16(decoded.data(), decoded.size(), require_wav, &parsed)) {
+        if (error_detail != nullptr) {
+            *error_detail = parsed.error.empty() ? "invalid_wav" : parsed.error;
+        }
+        ESP_LOGW(kTag, "Rejecting Play %s: %s", task_id.c_str(), parsed.error.c_str());
+        return false;
+    }
+
+    const uint32_t eff_rate = parsed.is_wav ? parsed.sample_rate : sample_rate;
+    const uint16_t eff_ch = parsed.is_wav ? parsed.channels : channels;
+    BeginStreamPlay(task_id, eff_rate, eff_ch);
+    if (parsed.data_bytes > 0) {
+        EnqueueDecodedPcm(task_id, decoded.data() + parsed.data_offset, parsed.data_bytes);
     }
     EndStreamPlay(task_id);
+    return true;
 }
 
 void AudioPipeline::StopPlay(const std::string& task_id, bool flush) {

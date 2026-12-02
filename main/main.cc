@@ -70,6 +70,9 @@ public:
         bcb.on_brightness_cycle = [this]() { EnqueueAction(UiActionKind::kBrightnessCycle, 0); };
         bcb.on_factory_reset = [this]() { EnqueueAction(UiActionKind::kFactoryReset, 0); };
         bcb.on_rotation_persist = [this](bool rotated) {
+            // Store latest rotation in a lossless coalescing mailbox so NVS persistence
+            // is never dropped even if action_queue_ is full, and wake the main loop.
+            pending_rotation_persist_.store(rotated ? 1 : 0, std::memory_order_release);
             EnqueueAction(UiActionKind::kPersistRotation, rotated ? 1 : 0);
         };
         board_->Init(std::move(bcb));
@@ -159,9 +162,14 @@ public:
                         hm::PerformFactoryResetAndReboot();
                         break;
                     case UiActionKind::kPersistRotation:
-                        board_->PersistRotation(ev.arg != 0);
+                        // Drained below via pending_rotation_persist_ mailbox (coalesced).
                         break;
                 }
+            }
+            const int pending_rot =
+                pending_rotation_persist_.exchange(-1, std::memory_order_acq_rel);
+            if (pending_rot >= 0) {
+                board_->PersistRotation(pending_rot != 0);
             }
             wifi_.PollPendingPortal();
 
@@ -351,6 +359,14 @@ private:
                         "unsupported_audio_format:" + f.audio.format));
                     break;
                 }
+                if (f.audio.channels > 2 || f.audio.sample_rate > 96000) {
+                    ESP_LOGW(kTag, "Rejecting PlayBegin %s: unsupported params %lu Hz %u ch",
+                             f.task_id.c_str(), static_cast<unsigned long>(f.audio.sample_rate),
+                             static_cast<unsigned>(f.audio.channels));
+                    client_.SendLine(hm::EncodePlayReceiptFrame(
+                        f.task_id, "failed", NowEpochMs(), "unsupported_audio_params"));
+                    break;
+                }
                 if (disp && !f.text.empty()) {
                     disp->SetSubtitle(f.text);
                     UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kTts, "TTS",
@@ -367,7 +383,7 @@ private:
                 audio_->EndStreamPlay(f.task_id);
                 break;
 
-            case hm::CoreFrameType::kPlay:
+            case hm::CoreFrameType::kPlay: {
                 if (!hm::IsSupportedPlaybackAudioFormat(f.audio.format, false)) {
                     ESP_LOGW(kTag, "Rejecting Play %s: unsupported format '%s'",
                              f.task_id.c_str(), f.audio.format.c_str());
@@ -376,12 +392,19 @@ private:
                         "unsupported_audio_format:" + f.audio.format));
                     break;
                 }
+                std::string play_err;
+                if (!audio_->PlayWholeAudio(f.task_id, f.audio.format, f.audio.sample_rate,
+                                            f.audio.channels, f.audio_b64, &play_err)) {
+                    client_.SendLine(hm::EncodePlayReceiptFrame(
+                        f.task_id, "failed", NowEpochMs(),
+                        play_err.empty() ? "invalid_audio_payload" : play_err));
+                    break;
+                }
                 if (disp && !f.text.empty()) {
                     disp->SetSubtitle(f.text);
                 }
-                audio_->PlayWholeAudio(f.task_id, f.audio.sample_rate, f.audio.channels,
-                                       f.audio_b64);
                 break;
+            }
 
             case hm::CoreFrameType::kStop:
                 audio_->StopPlay(f.task_id, f.flush);
@@ -540,6 +563,7 @@ private:
     hm::GatewaySettings settings_;
     std::string device_id_;
     QueueHandle_t action_queue_ = nullptr;
+    std::atomic<int> pending_rotation_persist_{-1};
     std::atomic<bool> requested_full_duplex_{false};
     std::atomic<bool> core_discovered_{false};
     std::atomic<uint64_t> wake_detections_{0};

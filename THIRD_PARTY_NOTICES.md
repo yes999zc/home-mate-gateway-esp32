@@ -20,12 +20,16 @@ This document lists third-party code, assets, and build-time components used by 
 | Component | Version Constraint | License | Scope / Notes |
 | --- | --- | --- | --- |
 | `espressif/esp-sr` | `==2.4.7` | **ESPRESSIF MIT License** | **Hardware-scoped to Espressif Systems chips only** (see verbatim notice below). Provides AFE (`"MR"`/`"M"`) and WakeNet9. |
+| `espressif/esp-dsp` | `1.8.0` (transitive via `esp-sr`) | `Apache-2.0` | DSP vector/FFT primitives required by `espressif/esp-sr`. |
+| `espressif/dl_fft` | `0.8.0` (transitive via `esp-sr`) | `MIT` | Lightweight FFT library required by `espressif/esp-sr`. |
 | `espressif/cjson` | `^1.7.19` | `MIT` | JSON serialization/parsing for Northbound v2 frames. |
 | `espressif/esp_codec_dev` | `~1.6.2` | `Apache-2.0` | ES8311 DAC and ES7210 TDM ADC drivers. |
 | `espressif/button` | `~4.2.1` | `Apache-2.0` | GPIO button debouncing (`iot_button`). |
+| `espressif/cmake_utilities` | `1.4.1` (transitive via `button`) | `Apache-2.0` | CMake build helpers required by `espressif/button`. |
 | `espressif/led_strip` | `~3.0.3` | `Apache-2.0` | Optional WS2812 RGB status LED on headless boards. |
 | `lvgl/lvgl` | `~9.5.0` | `MIT` | Optional (`optional_components/hm_lvgl_ui`); completely excluded in `CONFIG_HM_UI_NONE` headless builds. |
 | `espressif/esp_lvgl_port` | `~2.9.0` | `Apache-2.0` | Optional (`optional_components/hm_lvgl_ui`); excluded in headless builds. |
+| `espressif/esp_lcd_touch` | `1.2.1` (transitive via touch drivers) | `Apache-2.0` | Optional touch core abstraction; excluded in headless builds. |
 | `espressif/esp_lcd_touch_ft5x06` | `^1.1.1` | `Apache-2.0` | Optional (`optional_components/hm_lvgl_ui`); excluded in headless builds. |
 | `espressif/esp_lcd_touch_gt911` | `^1.2.1` | `Apache-2.0` | Optional (`optional_components/hm_lvgl_ui`); excluded in headless builds. |
 
