@@ -1,0 +1,14 @@
+name: Zero-Leak Privacy Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  privacy-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run zero-leak privacy scanner
+        run: python3 tools/privacy_scan.py

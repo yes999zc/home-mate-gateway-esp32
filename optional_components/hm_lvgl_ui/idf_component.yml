@@ -1,0 +1,6 @@
+## Optional LVGL 9 UI Component — Excluded completely in CONFIG_HM_UI_NONE (Headless) builds
+dependencies:
+  lvgl/lvgl: ~9.5.0
+  espressif/esp_lvgl_port: ~2.9.0
+  espressif/esp_lcd_touch_ft5x06: ^1.1.1
+  espressif/esp_lcd_touch_gt911: ^1.2.1

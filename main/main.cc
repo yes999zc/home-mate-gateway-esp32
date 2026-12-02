@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Home Mate ESP32-S3 Gateway — Application Entry & Northbound v2 Orchestrator.
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <memory>
+#include <nvs_flash.h>
+#include <string>
+#include <sys/time.h>
+
+#include "audio/audio_pipeline.h"
+#include "board/assets_partition.h"
+#include "board/board.h"
+#include "net/wifi_provisioning.h"
+#include "protocol/discovery.h"
+#include "protocol/northbound_client.h"
+#include "protocol/northbound_frames.h"
+#include "ui/ui_log.h"
+
+namespace {
+
+using hm::UiLog;
+using hm::UiLogLevel;
+using hm::UiLogSource;
+
+constexpr const char* kTag = "HM_MAIN";
+
+uint64_t NowEpochMs() {
+    struct timeval tv = {};
+    gettimeofday(&tv, nullptr);
+    const uint64_t epoch_ms = static_cast<uint64_t>(tv.tv_sec) * 1000ULL +
+                              static_cast<uint64_t>(tv.tv_usec / 1000ULL);
+    if (epoch_ms > 1700000000000ULL) {
+        return epoch_ms;
+    }
+    return static_cast<uint64_t>(esp_timer_get_time() / 1000ULL);
+}
+
+class GatewayApp {
+public:
+    void Run() {
+        esp_err_t ret = nvs_flash_init();
+        if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+            ESP_ERROR_CHECK(nvs_flash_erase());
+            ret = nvs_flash_init();
+        }
+        ESP_ERROR_CHECK(ret);
+
+        UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kBoot, "BOOT",
+                                 "Home Mate ESP32 v%s", hm::kGatewayVersion);
+
+        assets_.Mount();
+        srmodel_list_t* sr_models = assets_.LoadSrModels();
+
+        board_ = hm::CreateSelectedBoard();
+        hm::BoardCallbacks bcb;
+        bcb.on_action_press = [this]() { HandleActionPress(); };
+        bcb.on_mute_toggle = [this]() { HandleLocalMuteToggle(); };
+        bcb.on_volume_step = [this](int delta) { HandleLocalVolumeStep(delta); };
+        bcb.on_factory_reset = []() { hm::PerformFactoryResetAndReboot(); };
+        board_->Init(std::move(bcb));
+
+        if (auto* disp = board_->GetDisplay(); disp != nullptr) {
+            if (const void* font_bin = assets_.GetTextFontBinary(); font_bin != nullptr) {
+                disp->InstallCbinFont(font_bin);
+            }
+        }
+
+        wifi_.LoadSettings(&settings_);
+        device_id_ = wifi_.GetDeviceStableId();
+        ESP_LOGI(kTag, "Device ID: %s | Board: %s | FullDuplex: %d",
+                 device_id_.c_str(), board_->ModelName(),
+                 board_->SupportsFullDuplex() ? 1 : 0);
+
+        bool confirm_dt = false;
+#ifdef CONFIG_HM_S2S_ECHO_GATE_CONFIRM_DT
+        confirm_dt = true;
+#endif
+        hm::AudioPipeline::Callbacks acb;
+        acb.on_audio_chunk = [this](const int16_t* pcm, size_t samples, bool vad_speech,
+                                    std::optional<bool> echo_gated) {
+            if (!client_.IsConnected()) return;
+            const std::string line = hm::EncodeAudioChunkFrame(
+                device_id_, NowEpochMs(), client_.NextSeq(), pcm, samples, 16000, 1, "mono",
+                vad_speech, echo_gated);
+            client_.SendLine(line);
+        };
+        acb.on_wake_detected = [this](float rms_dbfs) {
+            HandleWakeDetected(rms_dbfs);
+        };
+        acb.on_play_receipt = [this](const std::string& tid, const std::string& stage) {
+            if (!client_.IsConnected()) return;
+            client_.SendLine(hm::EncodePlayReceiptFrame(tid, stage, NowEpochMs()));
+        };
+        acb.on_play_finished = [this](const std::string& tid, uint64_t played_ms) {
+            if (!client_.IsConnected()) return;
+            client_.SendLine(hm::EncodePlayFinishedFrame(device_id_, tid, played_ms, NowEpochMs()));
+        };
+        acb.on_stop_receipt = [this](const std::string& tid, uint64_t played_ms) {
+            if (!client_.IsConnected()) return;
+            client_.SendLine(hm::EncodeStopReceiptFrame(tid, "device_confirmed", played_ms));
+        };
+        acb.on_echo_health_changed = [this](hm::EchoHealthState health, uint64_t degraded_ms) {
+            if (!client_.IsConnected()) return;
+            client_.SendLine(hm::EncodeEchoHealthFrame(
+                device_id_, hm::EchoHealthToString(health), degraded_ms));
+        };
+        acb.on_local_exit_flushed = [this](const std::string& kw, uint64_t latency_ms) {
+            if (!client_.IsConnected()) return;
+            client_.SendLine(hm::EncodeLocalExitFlushedFrame(
+                device_id_, kw, NowEpochMs(), latency_ms));
+        };
+
+        audio_ = std::make_unique<hm::AudioPipeline>(board_->GetAudioCodec(), sr_models,
+                                                     confirm_dt, std::move(acb));
+        audio_->Start();
+
+        wifi_.StartStaOrPortal(settings_, [this](bool up) {
+            UiLog::GetInstance().Add(up ? UiLogLevel::kInfo : UiLogLevel::kWarn,
+                                     UiLogSource::kNet, "WIFI", up ? "Wi-Fi 已连接" : "Wi-Fi 断开");
+            if (!up) {
+                client_.Disconnect();
+                UpdateLinkVisual();
+            }
+        });
+
+        xTaskCreatePinnedToCore(NorthboundTaskEntry, "hm_nb", 8192, this, 4, nullptr, 0);
+
+        // Main loop: push 1 Hz telemetry snapshots to DisplayInterface.
+        while (true) {
+            if (auto* disp = board_->GetDisplay(); disp != nullptr) {
+                hm::DisplayTelemetry tel;
+                tel.wifi_rssi = wifi_.GetRssi();
+                tel.free_sram_kb =
+                    static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+                tel.uplink_chunks = audio_->UplinkChunkCount();
+                tel.playback_chunks = audio_->PlaybackChunkCount();
+                tel.volume_pct =
+                    board_->GetAudioCodec() ? board_->GetAudioCodec()->OutputVolume() : 65;
+                tel.full_duplex = audio_->IsFullDuplex();
+                disp->SetTelemetry(tel);
+            }
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
+
+private:
+    static void NorthboundTaskEntry(void* arg) {
+        static_cast<GatewayApp*>(arg)->RunNorthboundLoop();
+        vTaskDelete(nullptr);
+    }
+
+    hm::HelloDeviceDescriptor BuildDescriptor() const {
+        hm::HelloDeviceDescriptor d;
+        d.stable_id = device_id_;
+        d.model = board_->ModelName();
+        d.firmware = hm::kGatewayVersion;
+        d.capabilities = board_->Capabilities();
+        d.audio_profile = board_->AudioProfile();
+        d.wifi_ssid = wifi_.GetConnectedSsid();
+        return d;
+    }
+
+    hm::DuplexState CurrentDuplexState() const {
+        hm::DuplexState ds;
+        const bool can_full = board_->SupportsFullDuplex();
+        const bool is_full = audio_ && audio_->IsFullDuplex();
+        ds.capability = can_full ? "full" : "half";
+        ds.requested = is_full ? "full" : "half";
+        ds.negotiated = is_full ? "full" : "half";
+        ds.effective = is_full ? "full" : "half";
+        return ds;
+    }
+
+    hm::AecState CurrentAecState() const {
+        hm::AecState a;
+        if (board_->SupportsFullDuplex()) {
+            a.owner = "device";
+            a.reference = "available";
+        } else {
+            a.owner = "none";
+            a.reference = "none";
+        }
+        return a;
+    }
+
+    void UpdateLinkVisual() {
+        if (auto* disp = board_->GetDisplay(); disp != nullptr) {
+            disp->SetLinkVisual(hm::ResolveServerLinkVisual(
+                wifi_.IsConnected(), client_.IsConnected(), core_discovered_.load()));
+        }
+    }
+
+    void SendInitialReports() {
+        const auto desc = BuildDescriptor();
+        client_.SendLine(hm::EncodeDeviceStatusFrame(device_id_, true, "registered", &desc));
+        client_.SendLine(
+            hm::EncodeModeReportFrame(device_id_, CurrentDuplexState(), CurrentAecState()));
+        client_.SendLine(hm::EncodeMuteStateFrame(device_id_, NowEpochMs(), client_.NextSeq(),
+                                                  audio_->IsMuted(), "boot", std::nullopt));
+        const double vol = board_->GetAudioCodec()
+                               ? static_cast<double>(board_->GetAudioCodec()->OutputVolume()) / 100.0
+                               : 0.65;
+        client_.SendLine(hm::EncodeVolumeReceiptFrame("boot", device_id_, vol));
+        client_.SendLine(hm::EncodeKwsReportFrame(
+            device_id_, audio_->HasWakeNet() ? "running" : "down",
+            audio_->HasWakeNet() ? "esp_sr_wakenet9" : "no_srmodels",
+            wake_detections_.load(), 0));
+        client_.SendLine(hm::EncodeEchoHealthFrame(
+            device_id_, hm::EchoHealthToString(audio_->CurrentEchoHealth()),
+            audio_->EchoDegradedMs()));
+        client_.SendLine(hm::EncodeMicReportFrame(device_id_, audio_->IsMicStreaming()));
+
+        if (auto* disp = board_->GetDisplay(); disp != nullptr) {
+            disp->SetMuteState(audio_->IsMuted(), true);
+        }
+    }
+
+    void HandleWakeDetected(float rms_dbfs) {
+        if (!client_.IsConnected()) return;
+        wake_detections_.fetch_add(1, std::memory_order_relaxed);
+        UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kWake, "WAKE",
+                                 "唤醒: %s", settings_.wake_keyword.c_str());
+
+        // Decision A3: emit Keyword by default, with NVS/Kconfig fallback to Wake.
+        if (settings_.wake_mode == "wake") {
+            client_.SendLine(hm::EncodeWakeFrame(device_id_, NowEpochMs(), client_.NextSeq()));
+        } else {
+            client_.SendLine(hm::EncodeKeywordFrame(device_id_, NowEpochMs(), client_.NextSeq(),
+                                                    settings_.wake_keyword, false, rms_dbfs));
+        }
+    }
+
+    void HandleActionPress() {
+        if (!wifi_.IsConnected() && settings_.wifi_ssid.empty()) {
+            wifi_.EnterConfigPortal();
+            return;
+        }
+        if (!client_.IsConnected()) return;
+        // If full-duplex S2S is active, flush local DAC immediately before sending action_press.
+        if (audio_->IsFullDuplex()) {
+            audio_->StopPlay("", true);
+        }
+        client_.SendLine(
+            hm::EncodeButtonFrame(device_id_, NowEpochMs(), client_.NextSeq(), "action_press"));
+        UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kState, "BTN", "按键触发");
+    }
+
+    void HandleLocalMuteToggle() {
+        const bool next = !audio_->IsMuted();
+        audio_->SetMuted(next);
+        if (auto* disp = board_->GetDisplay(); disp != nullptr) {
+            disp->SetMuteState(next, client_.IsConnected());
+        }
+        UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kMute, "MUTE",
+                                 next ? "已静音" : "已取消静音");
+        if (client_.IsConnected()) {
+            // Physical/touch toggle MUST carry task_id = null (never settle a Core MuteSet waiter).
+            client_.SendLine(hm::EncodeMuteStateFrame(device_id_, NowEpochMs(), client_.NextSeq(),
+                                                      next, "touch", std::nullopt));
+        }
+    }
+
+    void HandleLocalVolumeStep(int delta) {
+        auto* codec = board_->GetAudioCodec();
+        if (codec == nullptr) return;
+        const int next = std::clamp(codec->OutputVolume() + delta, 0, 100);
+        codec->SetOutputVolume(next);
+        if (auto* disp = board_->GetDisplay(); disp != nullptr) {
+            disp->ShowNotification("音量 " + std::to_string(next));
+        }
+        if (client_.IsConnected()) {
+            client_.SendLine(hm::EncodeVolumeReceiptFrame(
+                "local_key", device_id_, static_cast<double>(next) / 100.0));
+        }
+    }
+
+    void HandleCoreFrame(const hm::CoreFrame& f) {
+        auto* disp = board_->GetDisplay();
+        switch (f.type) {
+            case hm::CoreFrameType::kPlayBegin:
+                if (disp && !f.text.empty()) {
+                    disp->SetSubtitle(f.text);
+                    UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kTts, "TTS",
+                                             "%s", f.text.c_str());
+                }
+                audio_->BeginStreamPlay(f.task_id, f.audio.sample_rate, f.audio.channels);
+                break;
+
+            case hm::CoreFrameType::kPlayChunk:
+                audio_->PushStreamChunk(f.task_id, f.seq, f.audio_b64);
+                break;
+
+            case hm::CoreFrameType::kPlayEnd:
+                audio_->EndStreamPlay(f.task_id);
+                break;
+
+            case hm::CoreFrameType::kPlay:
+                if (disp && !f.text.empty()) {
+                    disp->SetSubtitle(f.text);
+                }
+                audio_->PlayWholeAudio(f.task_id, f.audio.sample_rate, f.audio.channels,
+                                       f.audio_b64);
+                break;
+
+            case hm::CoreFrameType::kStop:
+                audio_->StopPlay(f.task_id, f.flush);
+                break;
+
+            case hm::CoreFrameType::kVolumeSet: {
+                auto* codec = board_->GetAudioCodec();
+                int pct = static_cast<int>(std::lround(std::clamp(f.volume_value, 0.0, 1.0) * 100.0));
+                if (codec != nullptr) {
+                    codec->SetOutputVolume(pct);
+                    pct = codec->OutputVolume();
+                }
+                client_.SendLine(hm::EncodeVolumeReceiptFrame(
+                    f.task_id, device_id_, static_cast<double>(pct) / 100.0));
+                break;
+            }
+
+            case hm::CoreFrameType::kMuteSet:
+                audio_->SetMuted(f.muted);
+                if (disp) disp->SetMuteState(f.muted, true);
+                // Echo exact MuteSet.task_id on core_set so Core's waiter resolves cleanly.
+                client_.SendLine(hm::EncodeMuteStateFrame(device_id_, NowEpochMs(),
+                                                          client_.NextSeq(), f.muted, "core_set",
+                                                          f.task_id));
+                break;
+
+            case hm::CoreFrameType::kModeSet: {
+                const bool want_full = (f.duplex_requested == "full");
+                const bool grant_full = want_full && board_->SupportsFullDuplex();
+                audio_->SetFullDuplex(grant_full);
+                if (grant_full) {
+                    audio_->SetMicStreaming(true);
+                }
+                // Reply within 3 s with honest negotiated/effective duplex + AEC truth.
+                client_.SendLine(hm::EncodeModeReportFrame(
+                    device_id_, CurrentDuplexState(), CurrentAecState()));
+                UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kState, "MODE",
+                                         grant_full ? "全双工 S2S" : "半双工");
+                break;
+            }
+
+            case hm::CoreFrameType::kMicSession: {
+                const bool start = (f.mic_action == "start");
+                audio_->SetMicStreaming(start);
+                client_.SendLine(hm::EncodeMicReportFrame(device_id_, start));
+                break;
+            }
+
+            case hm::CoreFrameType::kAssistantState:
+                if (disp) disp->SetAssistantState(f.assistant_state);
+                break;
+
+            case hm::CoreFrameType::kTimeSet:
+                if (disp) disp->SetTimeMs(f.ts_ms);
+                break;
+
+            case hm::CoreFrameType::kDisplayImage: {
+                if (disp && disp->SupportsDisplayImage()) {
+                    std::vector<uint8_t> raw;
+                    if (hm::Base64Decode(f.image_b64, &raw)) {
+                        if (disp->ShowDisplayImage(raw.data(), raw.size(), f.duration_ms)) {
+                            UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kMedia,
+                                                     "IMG", "%ux%u (%uKB)",
+                                                     static_cast<unsigned>(f.image_width),
+                                                     static_cast<unsigned>(f.image_height),
+                                                     static_cast<unsigned>(raw.size() / 1024));
+                        }
+                    }
+                }
+                break;
+            }
+
+            case hm::CoreFrameType::kDismissImage:
+                if (disp) disp->DismissDisplayImage();
+                break;
+
+            case hm::CoreFrameType::kUnknown:
+            default:
+                break;
+        }
+    }
+
+    void RunNorthboundLoop() {
+        while (true) {
+            if (!wifi_.IsConnected()) {
+                vTaskDelay(pdMS_TO_TICKS(500));
+                continue;
+            }
+
+            std::string host = settings_.core_host;
+            uint16_t port = settings_.core_port;
+
+            if (host.empty()) {
+                hm::DiscoveredCore found;
+                if (hm::DiscoverCoreOnLan(CONFIG_HM_DISCOVERY_UDP_PORT, 2000, &found)) {
+                    host = found.host_ip;
+                    port = found.gateway_port;
+                    core_discovered_.store(true);
+                    UpdateLinkVisual();
+                    UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kNet, "DISC",
+                                             "发现 Core %s", host.c_str());
+                } else {
+                    core_discovered_.store(false);
+                    UpdateLinkVisual();
+                    vTaskDelay(pdMS_TO_TICKS(2000));
+                    continue;
+                }
+            }
+
+            hm::NorthboundClient::Callbacks cbs;
+            cbs.on_connected = [this](uint64_t /*gen*/) {
+                core_discovered_.store(true);
+                UpdateLinkVisual();
+                SendInitialReports();
+                UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kNet, "CORE", "已连接 Core");
+            };
+            cbs.on_disconnected = [this](const std::string& reason) {
+                audio_->ResetOnDisconnect();
+                UpdateLinkVisual();
+                UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
+                                         "断开: %s", reason.c_str());
+            };
+            cbs.on_frame = [this](const hm::CoreFrame& frame) { HandleCoreFrame(frame); };
+            cbs.build_keepalive_frame = [this]() {
+                return hm::EncodeEchoHealthFrame(
+                    device_id_, hm::EchoHealthToString(audio_->CurrentEchoHealth()),
+                    audio_->EchoDegradedMs());
+            };
+
+            const std::optional<uint32_t> aec_tail =
+                board_->SupportsFullDuplex() ? std::optional<uint32_t>(120) : std::nullopt;
+            client_.Configure(BuildDescriptor(), aec_tail, settings_.auth_token, std::move(cbs));
+            client_.ConnectAndRun(host, port);
+
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+    }
+
+    hm::AssetsPartition assets_;
+    std::unique_ptr<hm::Board> board_;
+    std::unique_ptr<hm::AudioPipeline> audio_;
+    hm::WifiProvisioning wifi_;
+    hm::NorthboundClient client_;
+    hm::GatewaySettings settings_;
+    std::string device_id_;
+    std::atomic<bool> core_discovered_{false};
+    std::atomic<uint64_t> wake_detections_{0};
+};
+
+}  // namespace
+
+extern "C" void app_main(void) {
+    static GatewayApp app;
+    app.Run();
+}

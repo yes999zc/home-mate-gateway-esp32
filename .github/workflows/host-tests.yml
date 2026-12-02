@@ -1,0 +1,21 @@
+name: Host Contract & DSP Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libcjson-dev
+        run: sudo apt-get update && sudo apt-get install -y libcjson-dev g++
+      - name: Run pure C++ host unit & Northbound v2 contract tests
+        run: |
+          python3 tests/host/test_northbound_contract.py
+          python3 tests/host/test_duplex_echo_gate.py
+          python3 tests/host/test_resampler.py
+          python3 tests/host/test_chd_rotation.py
+          python3 tests/host/test_server_link_ui.py

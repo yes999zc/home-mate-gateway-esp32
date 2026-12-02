@@ -1,0 +1,5 @@
+The monochrome T-Rex runner sprites in components/hm_lvgl_ui/include/chrome_dino_sprites.h
+are derived from the Chromium project's offline error page assets.
+
+Copyright 2014 The Chromium Authors. All rights reserved.
+Use of those sprite bitmaps is governed by a BSD-style license (BSD-3-Clause).

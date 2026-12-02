@@ -1,0 +1,58 @@
+name: ESP-IDF 6.1 Multi-Board Build Matrix
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v6.1
+    strategy:
+      fail-fast: false
+      matrix:
+        board:
+          - name: chd-esp32s3-box-lcd35
+            defaults: "sdkconfig.defaults;boards/chd-esp32s3-box-lcd35.defaults"
+            max_bytes: 2097152
+            headless: false
+          - name: xingzhi-cube-1.54tft
+            defaults: "sdkconfig.defaults;boards/xingzhi-cube-1.54tft.defaults"
+            max_bytes: 2097152
+            headless: false
+          - name: esp32s3-headless
+            defaults: "sdkconfig.defaults;boards/esp32s3-headless.defaults"
+            max_bytes: 1677721
+            headless: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ${{ matrix.board.name }}
+        run: |
+          idf.py -B "build-${{ matrix.board.name }}" \
+            -DSDKCONFIG="build-${{ matrix.board.name }}/sdkconfig" \
+            -DSDKCONFIG_DEFAULTS="${{ matrix.board.defaults }}" \
+            set-target esp32s3 build
+      - name: Verify binary size budget
+        run: |
+          BIN="build-${{ matrix.board.name }}/home-mate-gateway-esp32.bin"
+          SIZE=$(stat -c%s "$BIN")
+          echo "${{ matrix.board.name }} firmware size: ${SIZE} bytes"
+          test "$SIZE" -lt "${{ matrix.board.max_bytes }}"
+      - name: Verify headless build excludes LVGL completely
+        if: ${{ matrix.board.headless }}
+        run: |
+          python3 -c '
+          import json, pathlib, sys
+          desc = json.loads(pathlib.Path("build-esp32s3-headless/project_description.json").read_text())
+          bad = [c for c in desc.get("build_components", []) if "lvgl" in c.lower() or "hm_lvgl_ui" in c.lower()]
+          if bad:
+              sys.exit(f"Headless build unexpectedly included LVGL components: {bad}")
+          map_txt = pathlib.Path("build-esp32s3-headless/home-mate-gateway-esp32.map").read_text(errors="ignore")
+          if "lv_obj_create" in map_txt:
+              sys.exit("Headless ELF map contains lv_obj_create")
+          print("HEADLESS ZERO-LVGL VERIFIED")
+          '
+      - name: Verify zero tracked managed_components
+        run: test -z "$(git ls-files managed_components)"

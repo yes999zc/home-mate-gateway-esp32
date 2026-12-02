@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Lightweight Wi-Fi STA + SoftAP provisioning portal (zero external Wi-Fi bloat).
+
+#include "net/wifi_provisioning.h"
+
+#include <cstdio>
+#include <cstring>
+#include <esp_event.h>
+#include <esp_log.h>
+#include <esp_mac.h>
+#include <esp_netif.h>
+#include <esp_system.h>
+#include <esp_wifi.h>
+#include <nvs.h>
+#include <nvs_flash.h>
+
+namespace hm {
+
+namespace {
+constexpr const char* kTag = "HM_WIFI";
+constexpr const char* kNvsNs = "hm_gw";
+constexpr int kMaxStaRetries = 8;
+
+std::string ReadNvsString(nvs_handle_t h, const char* key, const char* def = "") {
+    size_t len = 0;
+    if (nvs_get_str(h, key, nullptr, &len) != ESP_OK || len == 0) {
+        return def;
+    }
+    std::string out(len, '\0');
+    if (nvs_get_str(h, key, out.data(), &len) != ESP_OK) {
+        return def;
+    }
+    if (!out.empty() && out.back() == '\0') {
+        out.pop_back();
+    }
+    return out;
+}
+
+std::string UrlDecode(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '+') {
+            out.push_back(' ');
+        } else if (in[i] == '%' && i + 2 < in.size()) {
+            char hex[3] = {in[i + 1], in[i + 2], '\0'};
+            out.push_back(static_cast<char>(std::strtol(hex, nullptr, 16)));
+            i += 2;
+        } else {
+            out.push_back(in[i]);
+        }
+    }
+    return out;
+}
+
+std::string ParseFormField(const std::string& body, const std::string& key) {
+    const std::string prefix = key + "=";
+    size_t pos = 0;
+    while (pos < body.size()) {
+        size_t amp = body.find('&', pos);
+        if (amp == std::string::npos) amp = body.size();
+        if (body.compare(pos, prefix.size(), prefix) == 0) {
+            return UrlDecode(body.substr(pos + prefix.size(), amp - pos - prefix.size()));
+        }
+        pos = amp + 1;
+    }
+    return {};
+}
+
+constexpr const char* kPortalHtml =
+    "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<title>Home Mate ESP32 Setup</title>"
+    "<style>body{font-family:sans-serif;max-width:420px;margin:24px auto;padding:0 16px;"
+    "background:#f2eee1;color:#202b2d}input,select,button{width:100%;padding:10px;"
+    "margin:6px 0 14px;box-sizing:border-box}button{background:#202b2d;color:#f2eee1;border:0}</style>"
+    "</head><body><h2>Home Mate ESP32 Gateway</h2>"
+    "<form method='POST' action='/save'>"
+    "<label>Wi-Fi SSID</label><input name='ssid' required>"
+    "<label>Wi-Fi Password</label><input name='psk' type='password'>"
+    "<label>Core IP (leave empty for UDP auto-discovery)</label><input name='host'>"
+    "<label>Core Token (optional)</label><input name='token' type='password'>"
+    "<label>Wake Mode</label><select name='wake_mode'>"
+    "<option value='keyword'>Keyword (recommended)</option>"
+    "<option value='wake'>Legacy Wake</option></select>"
+    "<button type='submit'>Save & Reboot</button></form></body></html>";
+}  // namespace
+
+WifiProvisioning::~WifiProvisioning() {
+    StopPortalHttpServer();
+}
+
+bool WifiProvisioning::LoadSettings(GatewaySettings* out) {
+    if (out == nullptr) return false;
+    *out = GatewaySettings{};
+    out->core_port = CONFIG_HM_DEFAULT_CORE_PORT;
+    out->wake_mode =
+#ifdef CONFIG_HM_WAKE_EMIT_KEYWORD
+        "keyword";
+#else
+        "wake";
+#endif
+    out->wake_keyword = CONFIG_HM_WAKE_KEYWORD;
+
+    nvs_handle_t h = 0;
+    if (nvs_open(kNvsNs, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    out->wifi_ssid = ReadNvsString(h, "ssid");
+    out->wifi_psk = ReadNvsString(h, "psk");
+    out->core_host = ReadNvsString(h, "core_host");
+    uint16_t port = 0;
+    if (nvs_get_u16(h, "core_port", &port) == ESP_OK && port > 0) {
+        out->core_port = port;
+    }
+    out->auth_token = ReadNvsString(h, "auth_token");
+    std::string wm = ReadNvsString(h, "wake_mode");
+    if (wm == "keyword" || wm == "wake") {
+        out->wake_mode = wm;
+    }
+    std::string wk = ReadNvsString(h, "wake_kw");
+    if (!wk.empty()) {
+        out->wake_keyword = wk;
+    }
+    nvs_close(h);
+    return !out->wifi_ssid.empty();
+}
+
+bool WifiProvisioning::SaveSettings(const GatewaySettings& cfg) {
+    nvs_handle_t h = 0;
+    if (nvs_open(kNvsNs, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    nvs_set_str(h, "ssid", cfg.wifi_ssid.c_str());
+    nvs_set_str(h, "psk", cfg.wifi_psk.c_str());
+    nvs_set_str(h, "core_host", cfg.core_host.c_str());
+    nvs_set_u16(h, "core_port", cfg.core_port);
+    nvs_set_str(h, "auth_token", cfg.auth_token.c_str());
+    if (!cfg.wake_mode.empty()) {
+        nvs_set_str(h, "wake_mode", cfg.wake_mode.c_str());
+    }
+    if (!cfg.wake_keyword.empty()) {
+        nvs_set_str(h, "wake_kw", cfg.wake_keyword.c_str());
+    }
+    const esp_err_t err = nvs_commit(h);
+    nvs_close(h);
+    return err == ESP_OK;
+}
+
+std::string WifiProvisioning::GetDeviceStableId() const {
+    uint8_t mac[6] = {};
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "esp32s3-%02x%02x%02x", mac[3], mac[4], mac[5]);
+    return std::string(buf);
+}
+
+int WifiProvisioning::GetRssi() const {
+    if (!connected_.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    wifi_ap_record_t ap = {};
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        return ap.rssi;
+    }
+    return 0;
+}
+
+std::string WifiProvisioning::GetConnectedSsid() const {
+    return active_cfg_.wifi_ssid;
+}
+
+void WifiProvisioning::WifiEventHandler(void* arg, esp_event_base_t base, int32_t id,
+                                        void* data) {
+    auto* self = static_cast<WifiProvisioning*>(arg);
+    if (self == nullptr) return;
+
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        const bool was = self->connected_.exchange(false, std::memory_order_acq_rel);
+        if (was && self->on_link_changed_) {
+            self->on_link_changed_(false);
+        }
+        if (!self->portal_active_.load(std::memory_order_acquire)) {
+            const int n = self->retry_count_.fetch_add(1) + 1;
+            if (n <= kMaxStaRetries || was) {
+                esp_wifi_connect();
+            } else {
+                ESP_LOGW(kTag, "STA failed after %d retries; opening SoftAP setup portal", n);
+                self->EnterConfigPortal();
+            }
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        auto* ev = static_cast<ip_event_got_ip_t*>(data);
+        self->retry_count_.store(0);
+        self->connected_.store(true, std::memory_order_release);
+        ESP_LOGI(kTag, "Wi-Fi STA connected, IP=" IPSTR, IP2STR(&ev->ip_info.ip));
+        if (self->on_link_changed_) {
+            self->on_link_changed_(true);
+        }
+    }
+}
+
+bool WifiProvisioning::StartStaOrPortal(const GatewaySettings& cfg,
+                                        std::function<void(bool)> on_link_changed) {
+    active_cfg_ = cfg;
+    on_link_changed_ = std::move(on_link_changed);
+
+    if (!initialized_.exchange(true)) {
+        ESP_ERROR_CHECK(esp_netif_init());
+        esp_event_loop_create_default();
+        esp_netif_create_default_wifi_sta();
+        esp_netif_create_default_wifi_ap();
+
+        wifi_init_config_t wcfg = WIFI_INIT_CONFIG_DEFAULT();
+        ESP_ERROR_CHECK(esp_wifi_init(&wcfg));
+        ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                                   &WifiEventHandler, this));
+        ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                                   &WifiEventHandler, this));
+    }
+
+    if (cfg.wifi_ssid.empty()) {
+        EnterConfigPortal();
+        return false;
+    }
+
+    portal_active_.store(false, std::memory_order_release);
+    StopPortalHttpServer();
+
+    wifi_config_t sta_cfg = {};
+    std::strncpy(reinterpret_cast<char*>(sta_cfg.sta.ssid), cfg.wifi_ssid.c_str(),
+                 sizeof(sta_cfg.sta.ssid) - 1);
+    std::strncpy(reinterpret_cast<char*>(sta_cfg.sta.password), cfg.wifi_psk.c_str(),
+                 sizeof(sta_cfg.sta.password) - 1);
+    sta_cfg.sta.threshold.authmode =
+        cfg.wifi_psk.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_cfg));
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_LOGI(kTag, "Connecting Wi-Fi STA to '%s'...", cfg.wifi_ssid.c_str());
+    return true;
+}
+
+void WifiProvisioning::EnterConfigPortal() {
+    if (portal_active_.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    esp_wifi_stop();
+    uint8_t mac[6] = {};
+    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+    char ap_ssid[32];
+    std::snprintf(ap_ssid, sizeof(ap_ssid), "HomeMate-Setup-%02X%02X", mac[4], mac[5]);
+
+    wifi_config_t ap_cfg = {};
+    std::strncpy(reinterpret_cast<char*>(ap_cfg.ap.ssid), ap_ssid, sizeof(ap_cfg.ap.ssid) - 1);
+    ap_cfg.ap.ssid_len = static_cast<uint8_t>(std::strlen(ap_ssid));
+    ap_cfg.ap.max_connection = 4;
+    ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
+
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    StartPortalHttpServer();
+    ESP_LOGI(kTag, "SoftAP setup portal started: SSID='%s' http://192.168.4.1/", ap_ssid);
+}
+
+void WifiProvisioning::StartPortalHttpServer() {
+    if (httpd_ != nullptr) return;
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.stack_size = 4096;
+    if (httpd_start(&httpd_, &cfg) != ESP_OK) {
+        ESP_LOGE(kTag, "Failed to start provisioning HTTP server");
+        return;
+    }
+    httpd_uri_t get_root = {};
+    get_root.uri = "/";
+    get_root.method = HTTP_GET;
+    get_root.handler = PortalGetHandler;
+    get_root.user_ctx = this;
+    httpd_register_uri_handler(httpd_, &get_root);
+
+    httpd_uri_t post_save = {};
+    post_save.uri = "/save";
+    post_save.method = HTTP_POST;
+    post_save.handler = PortalPostHandler;
+    post_save.user_ctx = this;
+    httpd_register_uri_handler(httpd_, &post_save);
+}
+
+void WifiProvisioning::StopPortalHttpServer() {
+    if (httpd_ != nullptr) {
+        httpd_stop(httpd_);
+        httpd_ = nullptr;
+    }
+}
+
+esp_err_t WifiProvisioning::PortalGetHandler(httpd_req_t* req) {
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_send(req, kPortalHtml, HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WifiProvisioning::PortalPostHandler(httpd_req_t* req) {
+    auto* self = static_cast<WifiProvisioning*>(req->user_ctx);
+    const size_t len = std::min<size_t>(req->content_len, 1024);
+    std::string body(len, '\0');
+    int received = 0;
+    while (static_cast<size_t>(received) < len) {
+        const int r = httpd_req_recv(req, body.data() + received, len - received);
+        if (r <= 0) break;
+        received += r;
+    }
+    body.resize(static_cast<size_t>(received));
+
+    GatewaySettings next = self->active_cfg_;
+    next.wifi_ssid = ParseFormField(body, "ssid");
+    next.wifi_psk = ParseFormField(body, "psk");
+    next.core_host = ParseFormField(body, "host");
+    next.auth_token = ParseFormField(body, "token");
+    const std::string wm = ParseFormField(body, "wake_mode");
+    if (wm == "keyword" || wm == "wake") {
+        next.wake_mode = wm;
+    }
+
+    if (next.wifi_ssid.empty()) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing SSID");
+        return ESP_OK;
+    }
+    self->SaveSettings(next);
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_sendstr(req, "<h3>Saved! Rebooting...</h3>");
+    vTaskDelay(pdMS_TO_TICKS(800));
+    esp_restart();
+    return ESP_OK;
+}
+
+}  // namespace hm

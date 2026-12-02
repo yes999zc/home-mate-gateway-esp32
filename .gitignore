@@ -1,0 +1,20 @@
+# Build artifacts & ESP-IDF generated files
+build/
+build-*/
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
+*.bin
+*.elf
+*.map
+
+# IDE / OS / Python caches
+.DS_Store
+.vscode/
+.idea/
+.cache/
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/host/build/

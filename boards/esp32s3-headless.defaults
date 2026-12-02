@@ -1,0 +1,4 @@
+# Board Profile: Generic Headless ESP32-S3 (No Screen / Optional WS2812 or GPIO LED)
+# LVGL & esp_lvgl_port are completely excluded at CMake configure time.
+CONFIG_HM_BOARD_HEADLESS_GENERIC=y
+CONFIG_HM_UI_NONE=y

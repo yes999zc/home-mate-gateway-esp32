@@ -1,0 +1,123 @@
+menu "Home Mate ESP32 Gateway"
+
+    choice HM_BOARD_PROFILE
+        prompt "Target Board Profile"
+        default HM_BOARD_CHD_BOX_LCD35
+        help
+            Select the physical ESP32-S3 board profile. Use boards/<name>.defaults
+            via -DSDKCONFIG_DEFAULTS for one-command board builds.
+
+        config HM_BOARD_CHD_BOX_LCD35
+            bool "CHD-ESP32-S3-BOX 3.5-inch ST7796 Landscape (ES8311 + ES7210 HW-ref AEC)"
+        config HM_BOARD_XINGZHI_CUBE_154
+            bool "Xingzhi Cube 1.54-inch ST7789 240x240 (Simplex I2S, 3 buttons, GPIO21 latch)"
+        config HM_BOARD_HEADLESS_GENERIC
+            bool "Generic Headless ESP32-S3 (No Screen, Configurable I2S + Optional LED)"
+    endchoice
+
+    choice HM_UI_TIER
+        prompt "Display / UI Tier"
+        default HM_UI_LANDSCAPE_35 if HM_BOARD_CHD_BOX_LCD35
+        default HM_UI_COMPACT if HM_BOARD_XINGZHI_CUBE_154
+        default HM_UI_NONE if HM_BOARD_HEADLESS_GENERIC
+        help
+            Decoupled 3-tier presentation layer:
+            - LANDSCAPE_35: 480x320 Paper-and-Ink Persona Phase B (A/B/C/D + Dino + Subtitle)
+            - COMPACT: 240x240 / small-TFT single companion screen
+            - NONE: Headless (zero LVGL, optional GPIO / WS2812 status LED)
+
+        config HM_UI_LANDSCAPE_35
+            bool "Tier 1: Wide Landscape 480x320 (Persona Phase B)"
+        config HM_UI_COMPACT
+            bool "Tier 2: Compact Small Screen (240x240 Companion)"
+        config HM_UI_NONE
+            bool "Tier 3: Headless (No Screen, Optional Status LED)"
+    endchoice
+
+    menu "Northbound Protocol & Audio Policy"
+        config HM_WAKE_EMIT_KEYWORD
+            bool "Emit GatewayFrame::Keyword on WakeNet9 detection (recommended)"
+            default y
+            help
+                When enabled, WakeNet9 emits GatewayFrame::Keyword with HM_WAKE_KEYWORD
+                so hm-core applies wake_ack, bare-wake splitting, and multi-room arbitration.
+                When disabled (or overridden via NVS wake_mode="wake"), emits GatewayFrame::Wake.
+
+        config HM_WAKE_KEYWORD
+            string "Default WakeNet9 keyword text"
+            default "你好小智"
+            help
+                Keyword string reported in GatewayFrame::Keyword when WakeNet9 fires.
+
+        config HM_S2S_ECHO_GATE_CONFIRM_DT
+            bool "Require 2-frame (160 ms) double-talk confirmation in S2S DuplexEchoGate"
+            default n
+            help
+                When disabled (default, aligned with hm-core v0.4.1 continuous healthy AEC),
+                DuplexEchoGate emits echo_gated=false continuously during healthy AEC playback
+                after the onset guard and fails closed (echo_gated=true) on AEC degradation.
+                When enabled, DuplexEchoGate holds echo_gated=true during playback until
+                2 consecutive 80 ms double-talk blocks confirm near-end speech and flushes
+                a 160 ms local pre-roll ring.
+
+        config HM_CHD_DEFAULT_VOLUME
+            int "CHD-ESP32-S3-BOX default/initial ES8311 volume (0..65)"
+            range 0 65
+            default 65
+            help
+                Capped at 65 to prevent PA clipping when the enclosure is inverted 180 deg
+                or powered from a standard USB hub.
+
+        config HM_DEFAULT_CORE_PORT
+            int "Default hm-core Northbound v2 TCP port"
+            default 8932
+
+        config HM_DISCOVERY_UDP_PORT
+            int "hm-core LAN UDP discovery port"
+            default 8933
+    endmenu
+
+    menu "Headless Generic Board Hardware Pins"
+        depends on HM_BOARD_HEADLESS_GENERIC
+
+        config HM_HEADLESS_I2S_SPK_BCLK
+            int "Speaker I2S0 BCLK GPIO"
+            default 15
+        config HM_HEADLESS_I2S_SPK_WS
+            int "Speaker I2S0 WS/LRCK GPIO"
+            default 16
+        config HM_HEADLESS_I2S_SPK_DOUT
+            int "Speaker I2S0 DOUT GPIO"
+            default 7
+        config HM_HEADLESS_I2S_MIC_SCK
+            int "Microphone I2S1 SCK/BCLK GPIO"
+            default 5
+        config HM_HEADLESS_I2S_MIC_WS
+            int "Microphone I2S1 WS GPIO"
+            default 4
+        config HM_HEADLESS_I2S_MIC_DIN
+            int "Microphone I2S1 DIN GPIO"
+            default 6
+        config HM_HEADLESS_BOOT_GPIO
+            int "BOOT Action Button GPIO"
+            default 0
+
+        choice HM_HEADLESS_LED_TYPE
+            prompt "Status LED Type"
+            default HM_HEADLESS_LED_WS2812
+
+            config HM_HEADLESS_LED_NONE
+                bool "No Status LED"
+            config HM_HEADLESS_LED_GPIO
+                bool "Single GPIO LED"
+            config HM_HEADLESS_LED_WS2812
+                bool "Addressable WS2812 RGB LED"
+        endchoice
+
+        config HM_HEADLESS_LED_GPIO_NUM
+            int "Status LED GPIO (-1 to disable)"
+            depends on !HM_HEADLESS_LED_NONE
+            default 48
+    endmenu
+
+endmenu

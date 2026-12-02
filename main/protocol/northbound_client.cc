@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Northbound v2 TCP :8932 NDJSON client.
+
+#include "protocol/northbound_client.h"
+
+#include <arpa/inet.h>
+#include <cerrno>
+#include <cstring>
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+#include <esp_timer.h>
+#include <lwip/netdb.h>
+#include <lwip/sockets.h>
+#include <sys/select.h>
+
+namespace hm {
+
+namespace {
+constexpr const char* kTag = "HM_NB";
+
+char* AllocPsramBuf(size_t size) {
+    void* p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p == nullptr) {
+        p = heap_caps_malloc(size, MALLOC_CAP_8BIT);
+    }
+    return static_cast<char*>(p);
+}
+
+int64_t NowMs() {
+    return esp_timer_get_time() / 1000;
+}
+}  // namespace
+
+NorthboundClient::NorthboundClient() {
+    rx_buf_ = AllocPsramBuf(kRxSteadyCap);
+    rx_cap_ = rx_buf_ != nullptr ? kRxSteadyCap : 0;
+    rx_len_ = 0;
+}
+
+NorthboundClient::~NorthboundClient() {
+    Disconnect();
+    if (rx_buf_ != nullptr) {
+        heap_caps_free(rx_buf_);
+        rx_buf_ = nullptr;
+        rx_cap_ = 0;
+    }
+}
+
+void NorthboundClient::Configure(const HelloDeviceDescriptor& descriptor,
+                                 std::optional<uint32_t> aec_tail_ms,
+                                 const std::string& auth_token,
+                                 Callbacks callbacks) {
+    descriptor_ = descriptor;
+    aec_tail_ms_ = aec_tail_ms;
+    auth_token_ = auth_token;
+    callbacks_ = std::move(callbacks);
+}
+
+bool NorthboundClient::EnsureRxCapacity(size_t needed) {
+    if (needed <= rx_cap_) {
+        return true;
+    }
+    if (needed > kRxMaxCap) {
+        ESP_LOGE(kTag, "RX line exceeded hard cap (%u > %u)",
+                 static_cast<unsigned>(needed), static_cast<unsigned>(kRxMaxCap));
+        return false;
+    }
+    size_t new_cap = rx_cap_ > 0 ? rx_cap_ : kRxSteadyCap;
+    while (new_cap < needed) {
+        new_cap = std::min(kRxMaxCap, new_cap * 2);
+    }
+    char* next = AllocPsramBuf(new_cap);
+    if (next == nullptr) {
+        ESP_LOGE(kTag, "Failed to grow PSRAM RX buffer to %u bytes", static_cast<unsigned>(new_cap));
+        return false;
+    }
+    if (rx_buf_ != nullptr && rx_len_ > 0) {
+        std::memcpy(next, rx_buf_, rx_len_);
+    }
+    if (rx_buf_ != nullptr) {
+        heap_caps_free(rx_buf_);
+    }
+    rx_buf_ = next;
+    rx_cap_ = new_cap;
+    ESP_LOGI(kTag, "Expanded PSRAM RX line buffer to %u bytes", static_cast<unsigned>(rx_cap_));
+    return true;
+}
+
+void NorthboundClient::ShrinkRxToSteady() {
+    if (rx_cap_ <= kRxSteadyCap || rx_len_ > kRxSteadyCap) {
+        return;
+    }
+    char* steady = AllocPsramBuf(kRxSteadyCap);
+    if (steady == nullptr) {
+        return;
+    }
+    if (rx_len_ > 0 && rx_buf_ != nullptr) {
+        std::memcpy(steady, rx_buf_, rx_len_);
+    }
+    if (rx_buf_ != nullptr) {
+        heap_caps_free(rx_buf_);
+    }
+    rx_buf_ = steady;
+    rx_cap_ = kRxSteadyCap;
+    ESP_LOGI(kTag, "Shrunk PSRAM RX line buffer back to %u bytes", static_cast<unsigned>(rx_cap_));
+}
+
+bool NorthboundClient::SendRawLocked(const char* data, size_t len) {
+    if (sock_ < 0 || data == nullptr || len == 0) {
+        return false;
+    }
+    size_t sent = 0;
+    while (sent < len) {
+        const ssize_t n = lwip_send(sock_, data + sent, len - sent, 0);
+        if (n <= 0) {
+            return false;
+        }
+        sent += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool NorthboundClient::SendLine(const std::string& json_frame) {
+    std::lock_guard<std::mutex> lock(tx_mutex_);
+    if (sock_ < 0) {
+        return false;
+    }
+    if (!SendRawLocked(json_frame.data(), json_frame.size())) {
+        return false;
+    }
+    const char nl = '\n';
+    return SendRawLocked(&nl, 1);
+}
+
+void NorthboundClient::Disconnect() {
+    stop_requested_.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(tx_mutex_);
+    if (sock_ >= 0) {
+        lwip_shutdown(sock_, SHUT_RDWR);
+        lwip_close(sock_);
+        sock_ = -1;
+    }
+    connected_.store(false, std::memory_order_release);
+}
+
+bool NorthboundClient::ConnectAndRun(const std::string& host, uint16_t port) {
+    if (rx_buf_ == nullptr) {
+        rx_buf_ = AllocPsramBuf(kRxSteadyCap);
+        rx_cap_ = rx_buf_ != nullptr ? kRxSteadyCap : 0;
+        if (rx_buf_ == nullptr) {
+            return false;
+        }
+    }
+    rx_len_ = 0;
+    stop_requested_.store(false, std::memory_order_release);
+
+    struct sockaddr_in dest = {};
+    dest.sin_family = AF_INET;
+    dest.sin_port = htons(port);
+    if (inet_pton(AF_INET, host.c_str(), &dest.sin_addr) != 1) {
+        struct addrinfo hints = {};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        struct addrinfo* res = nullptr;
+        if (lwip_getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || res == nullptr) {
+            ESP_LOGW(kTag, "DNS lookup failed for %s", host.c_str());
+            return false;
+        }
+        dest.sin_addr = reinterpret_cast<struct sockaddr_in*>(res->ai_addr)->sin_addr;
+        lwip_freeaddrinfo(res);
+    }
+
+    const int fd = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd < 0) {
+        ESP_LOGE(kTag, "TCP socket creation failed");
+        return false;
+    }
+
+    int flag = 1;
+    lwip_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &flag, sizeof(flag));
+    lwip_setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &flag, sizeof(flag));
+    int keepidle = 30;
+    int keepintvl = 10;
+    int keepcnt = 3;
+    lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &keepidle, sizeof(keepidle));
+    lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &keepintvl, sizeof(keepintvl));
+    lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &keepcnt, sizeof(keepcnt));
+
+    struct timeval tx_to = {};
+    tx_to.tv_sec = 5;
+    lwip_setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tx_to, sizeof(tx_to));
+
+    ESP_LOGI(kTag, "Connecting to hm-core %s:%u ...", host.c_str(), port);
+    if (lwip_connect(fd, reinterpret_cast<struct sockaddr*>(&dest), sizeof(dest)) != 0) {
+        ESP_LOGW(kTag, "TCP connect to %s:%u failed (errno=%d)", host.c_str(), port, errno);
+        lwip_close(fd);
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(tx_mutex_);
+        sock_ = fd;
+    }
+
+    // Send Northbound v2 Hello immediately.
+    const std::string hello = EncodeHelloFrame(descriptor_, aec_tail_ms_, auth_token_);
+    if (!SendLine(hello)) {
+        ESP_LOGW(kTag, "Failed to send Hello frame");
+        Disconnect();
+        return false;
+    }
+
+    bool handshake_done = false;
+    std::string close_reason = "eof";
+    int64_t last_rx_ms = NowMs();
+    int64_t last_keepalive_ms = last_rx_ms;
+
+    while (!stop_requested_.load(std::memory_order_acquire)) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(fd, &rfds);
+        struct timeval tv = {};
+        tv.tv_sec = 1;
+        tv.tv_usec = 0;
+
+        const int ready = lwip_select(fd + 1, &rfds, nullptr, nullptr, &tv);
+        const int64_t now = NowMs();
+
+        if (ready < 0) {
+            close_reason = "select_error";
+            break;
+        }
+
+        if (ready == 0) {
+            if (!handshake_done && (now - last_rx_ms) > 5000) {
+                close_reason = "hello_timeout";
+                break;
+            }
+            if (handshake_done && (now - last_keepalive_ms) >= kKeepaliveIdleMs) {
+                last_keepalive_ms = now;
+                if (callbacks_.build_keepalive_frame) {
+                    const std::string ka = callbacks_.build_keepalive_frame();
+                    if (!ka.empty() && !SendLine(ka)) {
+                        close_reason = "keepalive_send_failed";
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Ensure room for incoming chunk (up to 4 KiB read slice).
+        if (rx_len_ + 4096 > rx_cap_) {
+            if (!EnsureRxCapacity(rx_len_ + 4096)) {
+                close_reason = "rx_line_overflow";
+                break;
+            }
+        }
+
+        const ssize_t n = lwip_recv(fd, rx_buf_ + rx_len_, rx_cap_ - rx_len_, 0);
+        if (n <= 0) {
+            close_reason = (n == 0) ? "peer_closed" : "recv_error";
+            break;
+        }
+        rx_len_ += static_cast<size_t>(n);
+        last_rx_ms = now;
+
+        // Extract complete '\n'-delimited NDJSON lines.
+        size_t start = 0;
+        while (start < rx_len_) {
+            void* nl_ptr = std::memchr(rx_buf_ + start, '\n', rx_len_ - start);
+            if (nl_ptr == nullptr) {
+                break;
+            }
+            const size_t nl_pos = static_cast<size_t>(static_cast<char*>(nl_ptr) - rx_buf_);
+            size_t line_len = nl_pos - start;
+            if (line_len > 0 && rx_buf_[start + line_len - 1] == '\r') {
+                --line_len;
+            }
+            if (line_len > 0) {
+                CoreFrame frame;
+                if (ParseCoreFrame(rx_buf_ + start, line_len, &frame)) {
+                    if (!handshake_done) {
+                        if (frame.type == CoreFrameType::kHelloAck) {
+                            handshake_done = true;
+                            connected_.store(true, std::memory_order_release);
+                            last_keepalive_ms = now;
+                            ESP_LOGI(kTag, "HelloAck: core=%s proto=%u gen=%llu",
+                                     frame.core_version.c_str(),
+                                     static_cast<unsigned>(frame.protocol),
+                                     static_cast<unsigned long long>(frame.generation));
+                            if (callbacks_.on_connected) {
+                                callbacks_.on_connected(frame.generation);
+                            }
+                        } else if (frame.type == CoreFrameType::kHelloReject) {
+                            ESP_LOGE(kTag, "HelloReject: %s", frame.reason.c_str());
+                            close_reason = "hello_reject:" + frame.reason;
+                            stop_requested_.store(true, std::memory_order_release);
+                            break;
+                        }
+                    } else if (callbacks_.on_frame) {
+                        callbacks_.on_frame(frame);
+                    }
+                } else {
+                    ESP_LOGW(kTag, "Ignoring malformed JSON line (%u bytes)",
+                             static_cast<unsigned>(line_len));
+                }
+            }
+            start = nl_pos + 1;
+        }
+
+        if (start > 0) {
+            const size_t rem = rx_len_ - start;
+            if (rem > 0) {
+                std::memmove(rx_buf_, rx_buf_ + start, rem);
+            }
+            rx_len_ = rem;
+            // Reclaim PSRAM immediately after a large DisplayImage frame finishes.
+            if (rx_cap_ > kRxSteadyCap && rx_len_ < kRxSteadyCap / 2) {
+                ShrinkRxToSteady();
+            }
+        }
+    }
+
+    const bool was_connected = connected_.exchange(false, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> lock(tx_mutex_);
+        if (sock_ >= 0) {
+            lwip_close(sock_);
+            sock_ = -1;
+        }
+    }
+    rx_len_ = 0;
+    ShrinkRxToSteady();
+
+    if (was_connected && callbacks_.on_disconnected) {
+        callbacks_.on_disconnected(close_reason);
+    }
+    ESP_LOGW(kTag, "Northbound link closed (%s)", close_reason.c_str());
+    return handshake_done;
+}
+
+}  // namespace hm
