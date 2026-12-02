@@ -5,7 +5,6 @@
 #ifndef HM_AUDIO_AFE_ENGINE_H_
 #define HM_AUDIO_AFE_ENGINE_H_
 
-#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -14,6 +13,8 @@
 #include <esp_afe_sr_models.h>
 #include <model_path.h>
 #include <mutex>
+
+#include "audio/afe_energy_ring.h"
 
 namespace hm {
 
@@ -33,8 +34,6 @@ struct AfeFetchFrame {
 
 class AfeEngine {
 public:
-    static constexpr size_t kEnergyRingCap = 48;
-
     AfeEngine() = default;
     ~AfeEngine();
 
@@ -58,26 +57,20 @@ public:
     void SetWakeEnabled(bool enabled);
 
 private:
-    struct PreAfeEnergy {
-        float raw_mic_ms = 0.0f;
-        float ref_ms = 0.0f;
-    };
-
     const esp_afe_sr_iface_t* afe_iface_ = nullptr;
     esp_afe_sr_data_t* afe_data_ = nullptr;
     bool has_hw_reference_ = false;
     bool has_wakenet_ = false;
     int feed_chunk_samples_ = 512;
+    int fetch_chunk_samples_ = 512;
     std::atomic<bool> wake_enabled_{true};
     std::atomic<bool> wake_enabled_dirty_{false};
 
-    // Bounded FIFO ring aligning pre-AFE (mic, ref) energy pushed in Feed()
-    // with post-AFE frames popped in Fetch() across ESP-SR's internal latency.
+    // Sample-counted bounded FIFO ring aligning pre-AFE (mic, ref) energy pushed
+    // in Feed() with post-AFE frames popped in Fetch() across arbitrary feed/fetch
+    // chunk ratios and ESP-SR's internal latency.
     std::mutex energy_mutex_;
-    std::array<PreAfeEnergy, kEnergyRingCap> energy_ring_{};
-    size_t energy_head_ = 0;
-    size_t energy_count_ = 0;
-    PreAfeEnergy last_popped_energy_{};
+    PreAfeEnergyRing energy_ring_;
 };
 
 }  // namespace hm

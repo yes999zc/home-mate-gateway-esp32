@@ -402,12 +402,21 @@ esp_err_t WifiProvisioning::PortalPostHandler(httpd_req_t* req) {
     const size_t len = static_cast<size_t>(req->content_len);
     std::string body(len, '\0');
     int received = 0;
+    int timeout_retries = 0;
     while (static_cast<size_t>(received) < len) {
         const int r = httpd_req_recv(req, body.data() + received, len - received);
         if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeout_retries > 3) {
+                httpd_resp_send_err(req, HTTPD_408_REQ_TIMEOUT, "Request timeout");
+                return ESP_FAIL;
+            }
             continue;
         }
-        if (r <= 0) break;
+        if (r <= 0) {
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Incomplete body");
+            return ESP_FAIL;
+        }
+        timeout_retries = 0;
         received += r;
     }
     body.resize(static_cast<size_t>(received));

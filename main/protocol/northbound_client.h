@@ -65,9 +65,16 @@ public:
     uint64_t NextSeq() { return seq_.fetch_add(1, std::memory_order_relaxed); }
 
 private:
+    struct TxItem {
+        uint64_t epoch = 0;
+        std::string frame;
+    };
+
     static void TxTaskEntry(void* arg);
     void RunTxLoop();
     void ClearTxQueues();
+    bool SendLineForEpoch(const std::string& json_frame, uint64_t expected_epoch);
+    void DisconnectIfEpoch(uint64_t expected_epoch);
     bool EnsureRxCapacity(size_t needed);
     void ShrinkRxToSteady();
     bool SendRawLocked(const char* data, size_t len);
@@ -79,14 +86,16 @@ private:
 
     std::mutex tx_mutex_;
     int sock_ = -1;
+    std::atomic<uint64_t> conn_epoch_{0};
     std::atomic<bool> connected_{false};
     std::atomic<bool> stop_requested_{false};
     std::atomic<uint64_t> seq_{1};
 
     std::atomic<bool> tx_task_running_{false};
+    std::atomic<bool> tx_task_exited_{false};
     std::mutex tx_queue_mutex_;
-    std::deque<std::string> control_tx_queue_;
-    std::deque<std::string> audio_tx_queue_;
+    std::deque<TxItem> control_tx_queue_;
+    std::deque<TxItem> audio_tx_queue_;
     SemaphoreHandle_t tx_sem_ = nullptr;
     TaskHandle_t tx_task_ = nullptr;
 

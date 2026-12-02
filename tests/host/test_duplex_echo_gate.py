@@ -14,6 +14,7 @@ HARNESS_CPP = r"""
 #include <iostream>
 #include <vector>
 
+#include "audio/afe_energy_ring.h"
 #include "audio/duplex_echo_gate.h"
 
 int main() {
@@ -153,6 +154,47 @@ int main() {
         hm::DuplexEchoGate gate(cfg);
         assert(!gate.ProcessBlock({false, -120.0f, -60.0f, -60.0f, false, nullptr, 0}).echo_gated);
         assert(gate.ProcessBlock({true, -120.0f, -20.0f, -20.0f, true, nullptr, 0}).echo_gated);
+    }
+
+    // --- PreAfeEnergyRing (P1-3): exact sample-counted alignment across feed/fetch chunk ratios ---
+    {
+        hm::PreAfeEnergyRing ring;
+        // 256-sample Feed chunks vs 512-sample Fetch chunks: exact sample-weighted average.
+        ring.Push(256, 0.10f, 0.20f);
+        ring.Push(256, 0.30f, 0.60f);
+        ring.Push(256, 0.50f, 0.80f);
+        ring.Push(256, 0.70f, 0.40f);
+        assert(ring.buffered_samples() == 1024);
+        auto f0 = ring.PopSamples(512);
+        assert(std::abs(f0.raw_mic_ms - 0.20f) < 1e-5f);
+        assert(std::abs(f0.ref_ms - 0.40f) < 1e-5f);
+        assert(ring.buffered_samples() == 512);
+        auto f1 = ring.PopSamples(512);
+        assert(std::abs(f1.raw_mic_ms - 0.60f) < 1e-5f);
+        assert(std::abs(f1.ref_ms - 0.60f) < 1e-5f);
+        assert(ring.buffered_samples() == 0);
+
+        // Partial split: 512-sample Feed popped as 256 + 256 preserves exact energy.
+        ring.Push(512, 0.25f, 0.75f);
+        auto p0 = ring.PopSamples(256);
+        auto p1 = ring.PopSamples(256);
+        assert(std::abs(p0.raw_mic_ms - 0.25f) < 1e-5f);
+        assert(std::abs(p1.ref_ms - 0.75f) < 1e-5f);
+        assert(ring.buffered_samples() == 0);
+
+        // Backlog cap: flooding Feed() never accumulates more than kMaxBufferedSamples.
+        for (int i = 0; i < 40; ++i) {
+            ring.Push(512, static_cast<float>(i), static_cast<float>(i) * 0.5f);
+        }
+        assert(ring.buffered_samples() <= hm::PreAfeEnergyRing::kMaxBufferedSamples);
+        auto recent = ring.PopSamples(512);
+        // Oldest retained frame must be near the tail (>= 25), not frame 0.
+        assert(recent.raw_mic_ms >= 25.0f);
+
+        ring.Reset();
+        assert(ring.buffered_samples() == 0);
+        auto zero = ring.PopSamples(512);
+        assert(zero.raw_mic_ms == 0.0f && zero.ref_ms == 0.0f);
     }
 
     std::cout << "test_duplex_echo_gate: ALL PASSED\n";

@@ -36,9 +36,7 @@ void AfeEngine::Deinit() {
     has_wakenet_ = false;
     wake_enabled_dirty_.store(false, std::memory_order_release);
     std::lock_guard<std::mutex> lock(energy_mutex_);
-    energy_head_ = 0;
-    energy_count_ = 0;
-    last_popped_energy_ = PreAfeEnergy{};
+    energy_ring_.Reset();
 }
 
 bool AfeEngine::Init(bool has_hw_reference, srmodel_list_t* models) {
@@ -106,8 +104,10 @@ bool AfeEngine::Init(bool has_hw_reference, srmodel_list_t* models) {
     }
 
     feed_chunk_samples_ = afe_iface_->get_feed_chunksize(afe_data_);
-    ESP_LOGI(kTag, "ESP-SR AFE ready (fmt=%s aec=%d wakenet=%d feed_chunk=%d)",
-             input_fmt, has_hw_reference ? 1 : 0, has_wakenet_ ? 1 : 0, feed_chunk_samples_);
+    fetch_chunk_samples_ = afe_iface_->get_fetch_chunksize(afe_data_);
+    ESP_LOGI(kTag, "ESP-SR AFE ready (fmt=%s aec=%d wakenet=%d feed_chunk=%d fetch_chunk=%d)",
+             input_fmt, has_hw_reference ? 1 : 0, has_wakenet_ ? 1 : 0, feed_chunk_samples_,
+             fetch_chunk_samples_);
     return true;
 }
 
@@ -147,15 +147,10 @@ void AfeEngine::Feed(const int16_t* interleaved_16k) {
             energy.ref_ms = 0.0f;
         }
     }
-    {
+    if (n > 0) {
         std::lock_guard<std::mutex> lock(energy_mutex_);
-        if (energy_count_ == kEnergyRingCap) {
-            energy_head_ = (energy_head_ + 1) % kEnergyRingCap;
-            --energy_count_;
-        }
-        const size_t tail = (energy_head_ + energy_count_) % kEnergyRingCap;
-        energy_ring_[tail] = energy;
-        ++energy_count_;
+        energy_ring_.Push(static_cast<uint16_t>(std::min(n, 65535)), energy.raw_mic_ms,
+                          energy.ref_ms);
     }
 
     afe_iface_->feed(afe_data_, interleaved_16k);
@@ -182,21 +177,14 @@ bool AfeEngine::Fetch(AfeFetchFrame* out, uint32_t timeout_ms) {
         return false;
     }
 
+    out->cleaned_pcm = res->data;
+    out->sample_count = static_cast<size_t>(res->data_size) / sizeof(int16_t);
     PreAfeEnergy aligned{};
     {
         std::lock_guard<std::mutex> lock(energy_mutex_);
-        if (energy_count_ > 0) {
-            aligned = energy_ring_[energy_head_];
-            energy_head_ = (energy_head_ + 1) % kEnergyRingCap;
-            --energy_count_;
-            last_popped_energy_ = aligned;
-        } else {
-            aligned = last_popped_energy_;
-        }
+        aligned = energy_ring_.PopSamples(out->sample_count);
     }
 
-    out->cleaned_pcm = res->data;
-    out->sample_count = static_cast<size_t>(res->data_size) / sizeof(int16_t);
     out->vad_speech = (res->vad_state == VAD_SPEECH);
     out->wakeup_detected =
         wake_enabled_.load(std::memory_order_acquire) && (res->wakeup_state == WAKENET_DETECTED);

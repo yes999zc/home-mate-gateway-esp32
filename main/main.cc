@@ -327,7 +327,7 @@ private:
         if (audio_->IsFullDuplex()) {
             audio_->StopPlay("", true);
         }
-        client_.SendLine(
+        client_.EnqueueControlLine(
             hm::EncodeButtonFrame(device_id_, NowEpochMs(), client_.NextSeq(), "action_press"));
         UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kState, "BTN", "按键触发");
     }
@@ -342,8 +342,8 @@ private:
                                  next ? "已静音" : "已取消静音");
         if (client_.IsConnected()) {
             // Physical/touch toggle MUST carry task_id = null (never settle a Core MuteSet waiter).
-            client_.SendLine(hm::EncodeMuteStateFrame(device_id_, NowEpochMs(), client_.NextSeq(),
-                                                      next, "touch", std::nullopt));
+            client_.EnqueueControlLine(hm::EncodeMuteStateFrame(
+                device_id_, NowEpochMs(), client_.NextSeq(), next, "touch", std::nullopt));
         }
     }
 
