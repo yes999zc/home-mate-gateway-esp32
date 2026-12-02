@@ -5,6 +5,7 @@
 #ifndef HM_AUDIO_AFE_ENGINE_H_
 #define HM_AUDIO_AFE_ENGINE_H_
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <esp_afe_sr_iface.h>
 #include <esp_afe_sr_models.h>
 #include <model_path.h>
+#include <mutex>
 
 namespace hm {
 
@@ -23,10 +25,16 @@ struct AfeFetchFrame {
     float raw_mic_dbfs = -120.0f;
     float ref_dbfs = -120.0f;
     float cleaned_dbfs = -120.0f;
+    // Normalized mean-square power (0..1) aligned to this fetched frame for
+    // exact sample-weighted RMS averaging across 80 ms uplink block boundaries.
+    float raw_mic_ms = 0.0f;
+    float ref_ms = 0.0f;
 };
 
 class AfeEngine {
 public:
+    static constexpr size_t kEnergyRingCap = 48;
+
     AfeEngine() = default;
     ~AfeEngine();
 
@@ -45,18 +53,31 @@ public:
     // Fetch next processed frame (typically 512 samples = 32 ms @ 16 kHz).
     bool Fetch(AfeFetchFrame* out, uint32_t timeout_ms = 200);
 
-    // Enable or disable WakeNet9 (disabled while muted or during full-duplex S2S).
+    // Thread-safe: records desired WakeNet9 state and defers the ESP-SR handle
+    // mutation onto the sole-owner Fetch() task (hm_afe) to eliminate races.
     void SetWakeEnabled(bool enabled);
 
 private:
+    struct PreAfeEnergy {
+        float raw_mic_ms = 0.0f;
+        float ref_ms = 0.0f;
+    };
+
     const esp_afe_sr_iface_t* afe_iface_ = nullptr;
     esp_afe_sr_data_t* afe_data_ = nullptr;
     bool has_hw_reference_ = false;
     bool has_wakenet_ = false;
     int feed_chunk_samples_ = 512;
     std::atomic<bool> wake_enabled_{true};
-    std::atomic<float> last_raw_mic_dbfs_{-120.0f};
-    std::atomic<float> last_ref_dbfs_{-120.0f};
+    std::atomic<bool> wake_enabled_dirty_{false};
+
+    // Bounded FIFO ring aligning pre-AFE (mic, ref) energy pushed in Feed()
+    // with post-AFE frames popped in Fetch() across ESP-SR's internal latency.
+    std::mutex energy_mutex_;
+    std::array<PreAfeEnergy, kEnergyRingCap> energy_ring_{};
+    size_t energy_head_ = 0;
+    size_t energy_count_ = 0;
+    PreAfeEnergy last_popped_energy_{};
 };
 
 }  // namespace hm

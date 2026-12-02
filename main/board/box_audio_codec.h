@@ -34,6 +34,7 @@ public:
                   uint8_t es7210_addr,
                   bool input_reference = true,
                   int initial_volume = 65,
+                  int max_output_volume = 65,
                   float input_gain = 30.0f,
                   int ref_gain_channel = 2,
                   float ref_gain = 24.0f,
@@ -60,6 +61,7 @@ private:
 
     int sample_rate_ = 24000;
     bool input_reference_ = true;
+    int max_output_volume_ = 65;
     float input_gain_ = 30.0f;
     int ref_gain_channel_ = 2;
     float ref_gain_ = 24.0f;

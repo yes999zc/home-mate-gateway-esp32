@@ -8,6 +8,10 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -21,6 +25,8 @@ public:
     static constexpr size_t kRxSteadyCap = 32 * 1024;
     static constexpr size_t kRxMaxCap = 768 * 1024;
     static constexpr uint32_t kKeepaliveIdleMs = 45000;
+    static constexpr size_t kMaxAudioTxQueue = 16;    // ~1.28 s of 80 ms audio chunks
+    static constexpr size_t kMaxControlTxQueue = 32;  // wake / echo_health / receipts
 
     struct Callbacks {
         std::function<void(uint64_t generation)> on_connected;
@@ -44,13 +50,24 @@ public:
 
     void Disconnect();
 
-    // Thread-safe NDJSON line send (appends '\n'). Returns false if disconnected or write fails.
+    // Thread-safe synchronous NDJSON line send (coalesces json_frame + '\n' into a
+    // single lwip_send). Returns false if disconnected or write fails.
     bool SendLine(const std::string& json_frame);
+
+    // Non-blocking bounded drop-oldest audio uplink enqueue so Wi-Fi stalls on
+    // Core 0 never block Core 1 hm_afe / WakeNet9.
+    bool EnqueueAudioLine(std::string json_frame);
+
+    // Non-blocking bounded control frame enqueue (drained ahead of audio chunks).
+    bool EnqueueControlLine(std::string json_frame);
 
     bool IsConnected() const { return connected_.load(std::memory_order_acquire); }
     uint64_t NextSeq() { return seq_.fetch_add(1, std::memory_order_relaxed); }
 
 private:
+    static void TxTaskEntry(void* arg);
+    void RunTxLoop();
+    void ClearTxQueues();
     bool EnsureRxCapacity(size_t needed);
     void ShrinkRxToSteady();
     bool SendRawLocked(const char* data, size_t len);
@@ -65,6 +82,13 @@ private:
     std::atomic<bool> connected_{false};
     std::atomic<bool> stop_requested_{false};
     std::atomic<uint64_t> seq_{1};
+
+    std::atomic<bool> tx_task_running_{false};
+    std::mutex tx_queue_mutex_;
+    std::deque<std::string> control_tx_queue_;
+    std::deque<std::string> audio_tx_queue_;
+    SemaphoreHandle_t tx_sem_ = nullptr;
+    TaskHandle_t tx_task_ = nullptr;
 
     char* rx_buf_ = nullptr;
     size_t rx_cap_ = 0;

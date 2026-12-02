@@ -36,10 +36,23 @@ NorthboundClient::NorthboundClient() {
     rx_buf_ = AllocPsramBuf(kRxSteadyCap);
     rx_cap_ = rx_buf_ != nullptr ? kRxSteadyCap : 0;
     rx_len_ = 0;
+    tx_sem_ = xSemaphoreCreateBinary();
+    tx_task_running_.store(true, std::memory_order_release);
+    xTaskCreatePinnedToCore(TxTaskEntry, "hm_nb_tx", 4096, this, 4, &tx_task_, 0);
 }
 
 NorthboundClient::~NorthboundClient() {
     Disconnect();
+    tx_task_running_.store(false, std::memory_order_release);
+    if (tx_sem_ != nullptr) {
+        xSemaphoreGive(tx_sem_);
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+    ClearTxQueues();
+    if (tx_sem_ != nullptr) {
+        vSemaphoreDelete(tx_sem_);
+        tx_sem_ = nullptr;
+    }
     {
         std::lock_guard<std::mutex> lock(tx_mutex_);
         if (sock_ >= 0) {
@@ -51,6 +64,52 @@ NorthboundClient::~NorthboundClient() {
         heap_caps_free(rx_buf_);
         rx_buf_ = nullptr;
         rx_cap_ = 0;
+    }
+}
+
+void NorthboundClient::TxTaskEntry(void* arg) {
+    static_cast<NorthboundClient*>(arg)->RunTxLoop();
+    vTaskDelete(nullptr);
+}
+
+void NorthboundClient::ClearTxQueues() {
+    std::lock_guard<std::mutex> lock(tx_queue_mutex_);
+    control_tx_queue_.clear();
+    audio_tx_queue_.clear();
+}
+
+void NorthboundClient::RunTxLoop() {
+    while (tx_task_running_.load(std::memory_order_acquire)) {
+        std::string frame;
+        bool has_frame = false;
+        {
+            std::lock_guard<std::mutex> lock(tx_queue_mutex_);
+            if (!control_tx_queue_.empty()) {
+                frame = std::move(control_tx_queue_.front());
+                control_tx_queue_.pop_front();
+                has_frame = true;
+            } else if (!audio_tx_queue_.empty()) {
+                frame = std::move(audio_tx_queue_.front());
+                audio_tx_queue_.pop_front();
+                has_frame = true;
+            }
+        }
+        if (!has_frame) {
+            if (tx_sem_ != nullptr) {
+                xSemaphoreTake(tx_sem_, pdMS_TO_TICKS(100));
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(20));
+            }
+            continue;
+        }
+        if (!connected_.load(std::memory_order_acquire)) {
+            continue;
+        }
+        if (!SendLine(frame)) {
+            ESP_LOGW(kTag, "Async TX send failed; closing stalled link");
+            Disconnect();
+            ClearTxQueues();
+        }
     }
 }
 
@@ -129,15 +188,52 @@ bool NorthboundClient::SendRawLocked(const char* data, size_t len) {
 }
 
 bool NorthboundClient::SendLine(const std::string& json_frame) {
+    // Coalesce payload + trailing '\n' into a single lwip_send so TCP_NODELAY
+    // never emits a separate 1-byte newline segment per frame.
+    std::string wire;
+    wire.reserve(json_frame.size() + 1);
+    wire.append(json_frame);
+    wire.push_back('\n');
+
     std::lock_guard<std::mutex> lock(tx_mutex_);
     if (sock_ < 0) {
         return false;
     }
-    if (!SendRawLocked(json_frame.data(), json_frame.size())) {
+    return SendRawLocked(wire.data(), wire.size());
+}
+
+bool NorthboundClient::EnqueueAudioLine(std::string json_frame) {
+    if (!connected_.load(std::memory_order_acquire) || json_frame.empty()) {
         return false;
     }
-    const char nl = '\n';
-    return SendRawLocked(&nl, 1);
+    {
+        std::lock_guard<std::mutex> lock(tx_queue_mutex_);
+        if (audio_tx_queue_.size() >= kMaxAudioTxQueue) {
+            audio_tx_queue_.pop_front();
+        }
+        audio_tx_queue_.push_back(std::move(json_frame));
+    }
+    if (tx_sem_ != nullptr) {
+        xSemaphoreGive(tx_sem_);
+    }
+    return true;
+}
+
+bool NorthboundClient::EnqueueControlLine(std::string json_frame) {
+    if (!connected_.load(std::memory_order_acquire) || json_frame.empty()) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(tx_queue_mutex_);
+        if (control_tx_queue_.size() >= kMaxControlTxQueue) {
+            control_tx_queue_.pop_front();
+        }
+        control_tx_queue_.push_back(std::move(json_frame));
+    }
+    if (tx_sem_ != nullptr) {
+        xSemaphoreGive(tx_sem_);
+    }
+    return true;
 }
 
 void NorthboundClient::Disconnect() {
@@ -146,6 +242,7 @@ void NorthboundClient::Disconnect() {
     // teardown so foreign threads (e.g., Wi-Fi event task) never race lwip_close() or suppress
     // AudioPipeline::ResetOnDisconnect().
     stop_requested_.store(true, std::memory_order_release);
+    ClearTxQueues();
     std::lock_guard<std::mutex> lock(tx_mutex_);
     if (sock_ >= 0) {
         lwip_shutdown(sock_, SHUT_RDWR);
@@ -368,6 +465,7 @@ bool NorthboundClient::ConnectAndRun(const std::string& host, uint16_t port) {
     }
 
     const bool was_connected = connected_.exchange(false, std::memory_order_acq_rel);
+    ClearTxQueues();
     {
         std::lock_guard<std::mutex> lock(tx_mutex_);
         if (sock_ >= 0) {

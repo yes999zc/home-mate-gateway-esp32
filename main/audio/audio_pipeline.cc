@@ -5,6 +5,7 @@
 #include "audio/audio_pipeline.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <esp_log.h>
 #include <esp_timer.h>
@@ -13,7 +14,17 @@ namespace hm {
 
 namespace {
 constexpr const char* kTag = "HM_AUDIO";
-constexpr size_t kMaxPlayQueueBlocks = 96;
+// Bound playback queue by total queued sample duration (5 s @ 24 kHz = 120,000 samples,
+// ~240 KiB in PSRAM) rather than a fixed chunk count so short 20 ms chunks and large
+// 250 ms chunks receive consistent jitter buffering and bounded memory.
+constexpr size_t kMaxPlayQueueSamples = 24000 * 5;
+
+float MeanSquareToDbfs(double ms) {
+    if (ms <= 1e-12) {
+        return -120.0f;
+    }
+    return std::max(-120.0f, static_cast<float>(10.0 * std::log10(ms)));
+}
 }  // namespace
 
 AudioPipeline::AudioPipeline(AudioCodec* codec, srmodel_list_t* models, bool confirm_double_talk,
@@ -105,6 +116,7 @@ void AudioPipeline::BeginStreamPlay(const std::string& task_id, uint32_t sample_
         std::lock_guard<std::mutex> lock(play_mutex_);
         play_generation_.fetch_add(1, std::memory_order_acq_rel);
         play_queue_.clear();
+        queued_play_samples_ = 0;
         active_task_id_ = task_id;
         expected_chunk_seq_ = 0;
         active_played_samples_ = 0;
@@ -137,9 +149,16 @@ void AudioPipeline::EnqueueDecodedPcm(const std::string& task_id, const uint8_t*
         }
         block.generation = play_generation_.load(std::memory_order_acquire);
         resampler_.Process(samples, sample_count, &block.pcm_24k);
-        if (play_queue_.size() >= kMaxPlayQueueBlocks) {
+        const size_t add_samples = block.pcm_24k.size();
+        while (!play_queue_.empty() && !play_queue_.front().is_end &&
+               queued_play_samples_ + add_samples > kMaxPlayQueueSamples) {
+            const size_t front_n = play_queue_.front().pcm_24k.size();
+            queued_play_samples_ = (front_n <= queued_play_samples_)
+                                       ? (queued_play_samples_ - front_n)
+                                       : 0;
             play_queue_.pop_front();
         }
+        queued_play_samples_ += add_samples;
         play_queue_.push_back(std::move(block));
     }
     playback_chunks_.fetch_add(1, std::memory_order_relaxed);
@@ -238,6 +257,7 @@ void AudioPipeline::StopPlay(const std::string& task_id, bool flush) {
             play_generation_.fetch_add(1, std::memory_order_acq_rel);
             played_ms = (active_played_samples_ * 1000ULL) / 24000ULL;
             play_queue_.clear();
+            queued_play_samples_ = 0;
             active_task_id_.clear();
             active_played_samples_ = 0;
         }
@@ -258,6 +278,7 @@ void AudioPipeline::ResetOnDisconnect() {
         std::lock_guard<std::mutex> lock(play_mutex_);
         play_generation_.fetch_add(1, std::memory_order_acq_rel);
         play_queue_.clear();
+        queued_play_samples_ = 0;
         active_task_id_.clear();
         active_played_samples_ = 0;
     }
@@ -361,10 +382,8 @@ void AudioPipeline::RunFetchLoop() {
     std::vector<int16_t> block_pcm;
     block_pcm.reserve(kUplinkBlockSamples);
     bool block_vad = false;
-    float acc_ref_db = -120.0f;
-    float acc_raw_db = -120.0f;
-    float acc_clean_db = -120.0f;
-    int subframes = 0;
+    double acc_raw_energy = 0.0;
+    double acc_ref_energy = 0.0;
 
     while (running_.load(std::memory_order_acquire)) {
         // Apply deferred DuplexEchoGate reset immediately (even while idle/muted in half-duplex)
@@ -391,7 +410,8 @@ void AudioPipeline::RunFetchLoop() {
         if (muted_.load(std::memory_order_acquire)) {
             block_pcm.clear();
             block_vad = false;
-            subframes = 0;
+            acc_raw_energy = 0.0;
+            acc_ref_energy = 0.0;
             continue;
         }
 
@@ -399,64 +419,72 @@ void AudioPipeline::RunFetchLoop() {
             !full_duplex_.load(std::memory_order_acquire)) {
             block_pcm.clear();
             block_vad = false;
-            subframes = 0;
+            acc_raw_energy = 0.0;
+            acc_ref_energy = 0.0;
             continue;
         }
 
-        // Accumulate into exact 80 ms (1280 sample @ 16 kHz) AudioChunk blocks.
-        block_pcm.insert(block_pcm.end(), frame.cleaned_pcm,
-                         frame.cleaned_pcm + frame.sample_count);
-        block_vad = block_vad || frame.vad_speech;
-        acc_ref_db = (subframes == 0) ? frame.ref_dbfs : std::max(acc_ref_db, frame.ref_dbfs);
-        acc_raw_db = (subframes == 0) ? frame.raw_mic_dbfs : std::max(acc_raw_db, frame.raw_mic_dbfs);
-        acc_clean_db =
-            (subframes == 0) ? frame.cleaned_dbfs : std::max(acc_clean_db, frame.cleaned_dbfs);
-        ++subframes;
+        // Slice incoming AFE frames (typically 512 samples = 32 ms) across exact
+        // 80 ms (1280 sample @ 16 kHz) AudioChunk boundaries so leftover tail samples
+        // preserve their exact VAD flag and energy-averaged pre-AFE RMS into the next block.
+        size_t offset = 0;
+        while (offset < frame.sample_count) {
+            const size_t need = kUplinkBlockSamples - block_pcm.size();
+            const size_t take = std::min(need, frame.sample_count - offset);
+            block_pcm.insert(block_pcm.end(), frame.cleaned_pcm + offset,
+                             frame.cleaned_pcm + offset + take);
+            block_vad = block_vad || frame.vad_speech;
+            acc_raw_energy += static_cast<double>(frame.raw_mic_ms) * static_cast<double>(take);
+            acc_ref_energy += static_cast<double>(frame.ref_ms) * static_cast<double>(take);
+            offset += take;
 
-        while (block_pcm.size() >= kUplinkBlockSamples) {
-            const bool is_full = full_duplex_.load(std::memory_order_acquire);
-            std::optional<bool> echo_gated_field = std::nullopt;
+            if (block_pcm.size() == kUplinkBlockSamples) {
+                const bool is_full = full_duplex_.load(std::memory_order_acquire);
+                std::optional<bool> echo_gated_field = std::nullopt;
 
-            if (is_full) {
-                DuplexEchoGate::BlockInput gin;
-                gin.playback_live = playing_live_.load(std::memory_order_acquire);
-                gin.ref_rms_dbfs = acc_ref_db;
-                gin.raw_mic_rms_dbfs = acc_raw_db;
-                gin.cleaned_rms_dbfs = acc_clean_db;
-                gin.vad_speech = block_vad;
-                gin.cleaned_pcm = block_pcm.data();
-                gin.sample_count = kUplinkBlockSamples;
+                if (is_full) {
+                    const double inv_n = 1.0 / static_cast<double>(kUplinkBlockSamples);
+                    DuplexEchoGate::BlockInput gin;
+                    gin.playback_live = playing_live_.load(std::memory_order_acquire);
+                    gin.ref_rms_dbfs = MeanSquareToDbfs(acc_ref_energy * inv_n);
+                    gin.raw_mic_rms_dbfs = MeanSquareToDbfs(acc_raw_energy * inv_n);
+                    gin.cleaned_rms_dbfs =
+                        DuplexEchoGate::ComputeRmsDbfs(block_pcm.data(), kUplinkBlockSamples);
+                    gin.vad_speech = block_vad;
+                    gin.cleaned_pcm = block_pcm.data();
+                    gin.sample_count = kUplinkBlockSamples;
 
-                DuplexEchoGate::BlockDecision dec = echo_gate_.ProcessBlock(gin);
-                echo_gated_field = dec.echo_gated;
+                    DuplexEchoGate::BlockDecision dec = echo_gate_.ProcessBlock(gin);
+                    echo_gated_field = dec.echo_gated;
 
-                const EchoHealthState prev_h =
-                    last_echo_health_.exchange(dec.health, std::memory_order_acq_rel);
-                echo_degraded_ms_.store(echo_gate_.degraded_ms(), std::memory_order_relaxed);
-                if (prev_h != dec.health && callbacks_.on_echo_health_changed) {
-                    callbacks_.on_echo_health_changed(dec.health, echo_gate_.degraded_ms());
-                }
+                    const EchoHealthState prev_h =
+                        last_echo_health_.exchange(dec.health, std::memory_order_acq_rel);
+                    echo_degraded_ms_.store(echo_gate_.degraded_ms(), std::memory_order_relaxed);
+                    if (prev_h != dec.health && callbacks_.on_echo_health_changed) {
+                        callbacks_.on_echo_health_changed(dec.health, echo_gate_.degraded_ms());
+                    }
 
-                // Flush ESP32-side 160 ms pre-roll blocks before the breakthrough block
-                // when operating in Double-Talk Confirm mode (Decision A2).
-                for (const auto& pre : dec.preroll_to_flush) {
-                    if (callbacks_.on_audio_chunk && !pre.empty()) {
-                        callbacks_.on_audio_chunk(pre.data(), pre.size(), true, false);
-                        uplink_chunks_.fetch_add(1, std::memory_order_relaxed);
+                    // Flush ESP32-side 160 ms pre-roll blocks before the breakthrough block
+                    // when operating in Double-Talk Confirm mode (Decision A2).
+                    for (const auto& pre : dec.preroll_to_flush) {
+                        if (callbacks_.on_audio_chunk && !pre.empty()) {
+                            callbacks_.on_audio_chunk(pre.data(), pre.size(), true, false);
+                            uplink_chunks_.fetch_add(1, std::memory_order_relaxed);
+                        }
                     }
                 }
-            }
 
-            if (callbacks_.on_audio_chunk) {
-                callbacks_.on_audio_chunk(block_pcm.data(), kUplinkBlockSamples, block_vad,
-                                          echo_gated_field);
-            }
-            uplink_chunks_.fetch_add(1, std::memory_order_relaxed);
+                if (callbacks_.on_audio_chunk) {
+                    callbacks_.on_audio_chunk(block_pcm.data(), kUplinkBlockSamples, block_vad,
+                                              echo_gated_field);
+                }
+                uplink_chunks_.fetch_add(1, std::memory_order_relaxed);
 
-            block_pcm.erase(block_pcm.begin(),
-                            block_pcm.begin() + static_cast<ptrdiff_t>(kUplinkBlockSamples));
-            block_vad = false;
-            subframes = 0;
+                block_pcm.clear();
+                block_vad = false;
+                acc_raw_energy = 0.0;
+                acc_ref_energy = 0.0;
+            }
         }
     }
 }
@@ -471,6 +499,10 @@ void AudioPipeline::RunPlaybackLoop() {
             std::lock_guard<std::mutex> lock(play_mutex_);
             if (!play_queue_.empty()) {
                 block = std::move(play_queue_.front());
+                const size_t popped_n = block.pcm_24k.size();
+                queued_play_samples_ = (popped_n <= queued_play_samples_)
+                                           ? (queued_play_samples_ - popped_n)
+                                           : 0;
                 play_queue_.pop_front();
                 has_block = true;
             }

@@ -13,6 +13,14 @@ namespace hm {
 
 namespace {
 constexpr const char* kTag = "HM_AFE";
+constexpr double kInvPcmSqScale = 1.0 / (32768.0 * 32768.0);
+
+float MeanSquareToDbfs(double ms) {
+    if (ms <= 1e-12) {
+        return -120.0f;
+    }
+    return std::max(-120.0f, static_cast<float>(10.0 * std::log10(ms)));
+}
 }  // namespace
 
 AfeEngine::~AfeEngine() {
@@ -26,6 +34,11 @@ void AfeEngine::Deinit() {
     afe_data_ = nullptr;
     afe_iface_ = nullptr;
     has_wakenet_ = false;
+    wake_enabled_dirty_.store(false, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(energy_mutex_);
+    energy_head_ = 0;
+    energy_count_ = 0;
+    last_popped_energy_ = PreAfeEnergy{};
 }
 
 bool AfeEngine::Init(bool has_hw_reference, srmodel_list_t* models) {
@@ -100,13 +113,7 @@ bool AfeEngine::Init(bool has_hw_reference, srmodel_list_t* models) {
 
 void AfeEngine::SetWakeEnabled(bool enabled) {
     wake_enabled_.store(enabled, std::memory_order_release);
-    if (afe_iface_ != nullptr && afe_data_ != nullptr && has_wakenet_) {
-        if (enabled) {
-            afe_iface_->enable_wakenet(afe_data_);
-        } else {
-            afe_iface_->disable_wakenet(afe_data_);
-        }
-    }
+    wake_enabled_dirty_.store(true, std::memory_order_release);
 }
 
 void AfeEngine::Feed(const int16_t* interleaved_16k) {
@@ -114,28 +121,41 @@ void AfeEngine::Feed(const int16_t* interleaved_16k) {
         return;
     }
 
-    // Track pre-AFE MIC1 and HW REF (MIC3) RMS for DuplexEchoGate ERLE telemetry.
+    // Track pre-AFE MIC1 and HW REF (MIC3) normalized mean-square energy in a
+    // bounded FIFO ring aligned to ESP-SR AFE's feed-to-fetch latency.
     const int n = feed_chunk_samples_;
-    if (has_hw_reference_) {
-        double mic_sq = 0.0;
-        double ref_sq = 0.0;
-        for (int i = 0; i < n; ++i) {
-            const double m = static_cast<double>(interleaved_16k[i * 2]);
-            const double r = static_cast<double>(interleaved_16k[i * 2 + 1]);
-            mic_sq += m * m;
-            ref_sq += r * r;
+    PreAfeEnergy energy{};
+    if (n > 0) {
+        if (has_hw_reference_) {
+            double mic_sq = 0.0;
+            double ref_sq = 0.0;
+            for (int i = 0; i < n; ++i) {
+                const double m = static_cast<double>(interleaved_16k[i * 2]);
+                const double r = static_cast<double>(interleaved_16k[i * 2 + 1]);
+                mic_sq += m * m;
+                ref_sq += r * r;
+            }
+            energy.raw_mic_ms = static_cast<float>((mic_sq / n) * kInvPcmSqScale);
+            energy.ref_ms = static_cast<float>((ref_sq / n) * kInvPcmSqScale);
+        } else {
+            double mic_sq = 0.0;
+            for (int i = 0; i < n; ++i) {
+                const double m = static_cast<double>(interleaved_16k[i]);
+                mic_sq += m * m;
+            }
+            energy.raw_mic_ms = static_cast<float>((mic_sq / n) * kInvPcmSqScale);
+            energy.ref_ms = 0.0f;
         }
-        const double mic_rms = std::sqrt(mic_sq / n) / 32768.0;
-        const double ref_rms = std::sqrt(ref_sq / n) / 32768.0;
-        const float mic_db = mic_rms <= 1e-6 ? -120.0f : static_cast<float>(20.0 * std::log10(mic_rms));
-        const float ref_db = ref_rms <= 1e-6 ? -120.0f : static_cast<float>(20.0 * std::log10(ref_rms));
-        last_raw_mic_dbfs_.store(mic_db, std::memory_order_relaxed);
-        last_ref_dbfs_.store(ref_db, std::memory_order_relaxed);
-    } else {
-        last_raw_mic_dbfs_.store(
-            DuplexEchoGate::ComputeRmsDbfs(interleaved_16k, static_cast<size_t>(n)),
-            std::memory_order_relaxed);
-        last_ref_dbfs_.store(-120.0f, std::memory_order_relaxed);
+    }
+    {
+        std::lock_guard<std::mutex> lock(energy_mutex_);
+        if (energy_count_ == kEnergyRingCap) {
+            energy_head_ = (energy_head_ + 1) % kEnergyRingCap;
+            --energy_count_;
+        }
+        const size_t tail = (energy_head_ + energy_count_) % kEnergyRingCap;
+        energy_ring_[tail] = energy;
+        ++energy_count_;
     }
 
     afe_iface_->feed(afe_data_, interleaved_16k);
@@ -145,6 +165,15 @@ bool AfeEngine::Fetch(AfeFetchFrame* out, uint32_t timeout_ms) {
     if (afe_iface_ == nullptr || afe_data_ == nullptr || out == nullptr) {
         return false;
     }
+    // Apply deferred WakeNet9 enable/disable strictly on the sole-owner Fetch thread.
+    if (has_wakenet_ && wake_enabled_dirty_.exchange(false, std::memory_order_acq_rel)) {
+        if (wake_enabled_.load(std::memory_order_acquire)) {
+            afe_iface_->enable_wakenet(afe_data_);
+        } else {
+            afe_iface_->disable_wakenet(afe_data_);
+        }
+    }
+
     *out = AfeFetchFrame{};
     afe_fetch_result_t* res =
         afe_iface_->fetch_with_delay(afe_data_, pdMS_TO_TICKS(timeout_ms));
@@ -152,13 +181,29 @@ bool AfeEngine::Fetch(AfeFetchFrame* out, uint32_t timeout_ms) {
         res->data_size <= 0) {
         return false;
     }
+
+    PreAfeEnergy aligned{};
+    {
+        std::lock_guard<std::mutex> lock(energy_mutex_);
+        if (energy_count_ > 0) {
+            aligned = energy_ring_[energy_head_];
+            energy_head_ = (energy_head_ + 1) % kEnergyRingCap;
+            --energy_count_;
+            last_popped_energy_ = aligned;
+        } else {
+            aligned = last_popped_energy_;
+        }
+    }
+
     out->cleaned_pcm = res->data;
     out->sample_count = static_cast<size_t>(res->data_size) / sizeof(int16_t);
     out->vad_speech = (res->vad_state == VAD_SPEECH);
     out->wakeup_detected =
         wake_enabled_.load(std::memory_order_acquire) && (res->wakeup_state == WAKENET_DETECTED);
-    out->raw_mic_dbfs = last_raw_mic_dbfs_.load(std::memory_order_relaxed);
-    out->ref_dbfs = last_ref_dbfs_.load(std::memory_order_relaxed);
+    out->raw_mic_ms = aligned.raw_mic_ms;
+    out->ref_ms = aligned.ref_ms;
+    out->raw_mic_dbfs = MeanSquareToDbfs(aligned.raw_mic_ms);
+    out->ref_dbfs = MeanSquareToDbfs(aligned.ref_ms);
     out->cleaned_dbfs = DuplexEchoGate::ComputeRmsDbfs(out->cleaned_pcm, out->sample_count);
     return true;
 }

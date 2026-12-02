@@ -24,8 +24,18 @@ struct DecodedRgb565Image {
     uint32_t byte_size = 0;
 };
 
-// Must be called while DisplayLockGuard is held (lodepng uses LVGL's TLSF allocator).
-// Returns true iff the entire PNG or Baseline JPEG payload decodes cleanly within bounds.
+// Decodes Baseline JPEG (`tjpgd`) purely via heap_caps_malloc with ZERO LVGL calls.
+// Callers SHOULD invoke this BEFORE acquiring DisplayLockGuard so LVGL rendering is
+// never frozen while decoding JPEGs.
+bool DecodeJpegToRgb565Unlocked(const uint8_t* data, size_t len, const ValidatedImage& meta,
+                                DecodedRgb565Image* out, const char** err_out = nullptr);
+
+// Must be called while DisplayLockGuard is held (LVGL's patched lodepng allocates
+// via LVGL's TLSF allocator).
+bool DecodePngToRgb565Locked(const uint8_t* data, size_t len, const ValidatedImage& meta,
+                             DecodedRgb565Image* out, const char** err_out = nullptr);
+
+// Convenience dispatcher (requires DisplayLockGuard when meta.format == kPng).
 bool DecodeDisplayImageToRgb565Locked(const uint8_t* data, size_t len, const ValidatedImage& meta,
                                       DecodedRgb565Image* out, const char** err_out = nullptr);
 

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <esp_http_server.h>
 #include <functional>
+#include <mutex>
 #include <string>
 
 namespace hm {
@@ -63,6 +64,7 @@ private:
     std::atomic<int> retry_count_{0};
     httpd_handle_t httpd_ = nullptr;
     std::function<void(bool)> on_link_changed_;
+    mutable std::mutex cfg_mutex_;
     GatewaySettings active_cfg_;
 };
 

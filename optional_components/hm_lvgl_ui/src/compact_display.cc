@@ -261,18 +261,33 @@ bool CompactDisplay::ShowDisplayImage(const uint8_t* data, size_t len, uint32_t 
         return false;
     }
 
+    // Decode Baseline JPEG (tjpgd) OUTSIDE DisplayLockGuard so LVGL rendering is not blocked.
+    DecodedRgb565Image decoded;
+    const char* dec_err = nullptr;
+    if (meta.format == ImageFormat::kJpegBaseline) {
+        if (!DecodeJpegToRgb565Unlocked(data, len, meta, &decoded, &dec_err)) {
+            ESP_LOGW(kTag, "Rejected DisplayImage JPEG decode (%ux%u, %u B): %s",
+                     static_cast<unsigned>(meta.width), static_cast<unsigned>(meta.height),
+                     static_cast<unsigned>(len), dec_err ? dec_err : "decode failed");
+            return false;
+        }
+    }
+
     DisplayLockGuard lock;
     if (!lock) {
+        if (decoded.rgb565_buf != nullptr) {
+            heap_caps_free(decoded.rgb565_buf);
+        }
         return false;
     }
 
-    DecodedRgb565Image decoded;
-    const char* dec_err = nullptr;
-    if (!DecodeDisplayImageToRgb565Locked(data, len, meta, &decoded, &dec_err)) {
-        ESP_LOGW(kTag, "Rejected DisplayImage decode (%ux%u, %u B): %s",
-                 static_cast<unsigned>(meta.width), static_cast<unsigned>(meta.height),
-                 static_cast<unsigned>(len), dec_err ? dec_err : "decode failed");
-        return false;
+    if (meta.format == ImageFormat::kPng) {
+        if (!DecodePngToRgb565Locked(data, len, meta, &decoded, &dec_err)) {
+            ESP_LOGW(kTag, "Rejected DisplayImage PNG decode (%ux%u, %u B): %s",
+                     static_cast<unsigned>(meta.width), static_cast<unsigned>(meta.height),
+                     static_cast<unsigned>(len), dec_err ? dec_err : "decode failed");
+            return false;
+        }
     }
 
     DismissMediaLocked();

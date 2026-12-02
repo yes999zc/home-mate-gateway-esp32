@@ -659,21 +659,35 @@ bool PhaseBDisplay::ShowDisplayImage(const uint8_t* data, size_t len, uint32_t d
         return false;
     }
 
+    // Decode Baseline JPEG (tjpgd) OUTSIDE DisplayLockGuard so LVGL UI rendering is
+    // never frozen during JPEG decompression. PNG uses LVGL's patched lodepng allocator
+    // and therefore decodes under DisplayLockGuard below.
+    DecodedRgb565Image decoded;
+    const char* dec_err = nullptr;
+    if (meta.format == ImageFormat::kJpegBaseline) {
+        if (!DecodeJpegToRgb565Unlocked(data, len, meta, &decoded, &dec_err)) {
+            ESP_LOGW(kTag, "Rejected DisplayImage JPEG decode (%ux%u, %u B): %s",
+                     static_cast<unsigned>(meta.width), static_cast<unsigned>(meta.height),
+                     static_cast<unsigned>(len), dec_err ? dec_err : "decode failed");
+            return false;
+        }
+    }
+
     DisplayLockGuard lock;
     if (!lock) {
+        if (decoded.rgb565_buf != nullptr) {
+            heap_caps_free(decoded.rgb565_buf);
+        }
         return false;
     }
 
-    // Eagerly decode PNG / Baseline JPEG into a flat PSRAM RGB565 bitmap before touching
-    // the screen: rejects corrupt bodies cleanly, avoids LVGL RAW fallback panics, and
-    // ensures crisp scaling without 16x per-strip tiled JPEG re-decoding.
-    DecodedRgb565Image decoded;
-    const char* dec_err = nullptr;
-    if (!DecodeDisplayImageToRgb565Locked(data, len, meta, &decoded, &dec_err)) {
-        ESP_LOGW(kTag, "Rejected DisplayImage decode (%ux%u, %u B): %s",
-                 static_cast<unsigned>(meta.width), static_cast<unsigned>(meta.height),
-                 static_cast<unsigned>(len), dec_err ? dec_err : "decode failed");
-        return false;
+    if (meta.format == ImageFormat::kPng) {
+        if (!DecodePngToRgb565Locked(data, len, meta, &decoded, &dec_err)) {
+            ESP_LOGW(kTag, "Rejected DisplayImage PNG decode (%ux%u, %u B): %s",
+                     static_cast<unsigned>(meta.width), static_cast<unsigned>(meta.height),
+                     static_cast<unsigned>(len), dec_err ? dec_err : "decode failed");
+            return false;
+        }
     }
 
     DismissMediaLocked();

@@ -119,6 +119,7 @@ private:
     std::string active_task_id_;
     uint64_t expected_chunk_seq_ = 0;
     uint64_t active_played_samples_ = 0;
+    size_t queued_play_samples_ = 0;
     PlaybackResampler resampler_{24000};
     std::deque<PlayPcmBlock> play_queue_;
     SemaphoreHandle_t play_sem_ = nullptr;

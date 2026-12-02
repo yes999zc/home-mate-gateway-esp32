@@ -167,6 +167,26 @@ bool DecodeJpegToRgb565(const uint8_t* data, size_t len, const ValidatedImage& m
 
 }  // namespace
 
+bool DecodeJpegToRgb565Unlocked(const uint8_t* data, size_t len, const ValidatedImage& meta,
+                                DecodedRgb565Image* out, const char** err_out) {
+    if (out == nullptr || data == nullptr || !meta.ok || meta.format != ImageFormat::kJpegBaseline) {
+        if (err_out) *err_out = "invalid JPEG decode arguments";
+        return false;
+    }
+    *out = DecodedRgb565Image{};
+    return DecodeJpegToRgb565(data, len, meta, out, err_out);
+}
+
+bool DecodePngToRgb565Locked(const uint8_t* data, size_t len, const ValidatedImage& meta,
+                             DecodedRgb565Image* out, const char** err_out) {
+    if (out == nullptr || data == nullptr || !meta.ok || meta.format != ImageFormat::kPng) {
+        if (err_out) *err_out = "invalid PNG decode arguments";
+        return false;
+    }
+    *out = DecodedRgb565Image{};
+    return DecodePngToRgb565(data, len, meta, out, err_out);
+}
+
 bool DecodeDisplayImageToRgb565Locked(const uint8_t* data, size_t len, const ValidatedImage& meta,
                                       DecodedRgb565Image* out, const char** err_out) {
     if (out == nullptr || data == nullptr || !meta.ok) {

@@ -43,6 +43,7 @@ python3 tests/host/test_duplex_echo_gate.py
 python3 tests/host/test_resampler.py
 python3 tests/host/test_chd_rotation.py
 python3 tests/host/test_server_link_ui.py
+python3 tests/host/test_display_image_decoder.py
 python3 tools/privacy_scan.py
 ```
 

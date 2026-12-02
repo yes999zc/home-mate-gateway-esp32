@@ -97,29 +97,31 @@ public:
         acb.on_audio_chunk = [this](const int16_t* pcm, size_t samples, bool vad_speech,
                                     std::optional<bool> echo_gated) {
             if (!client_.IsConnected()) return;
-            const std::string line = hm::EncodeAudioChunkFrame(
+            std::string line = hm::EncodeAudioChunkFrame(
                 device_id_, NowEpochMs(), client_.NextSeq(), pcm, samples, 16000, 1, "mono",
                 vad_speech, echo_gated);
-            client_.SendLine(line);
+            client_.EnqueueAudioLine(std::move(line));
         };
         acb.on_wake_detected = [this](float rms_dbfs) {
             HandleWakeDetected(rms_dbfs);
         };
         acb.on_play_receipt = [this](const std::string& tid, const std::string& stage) {
             if (!client_.IsConnected()) return;
-            client_.SendLine(hm::EncodePlayReceiptFrame(tid, stage, NowEpochMs()));
+            client_.EnqueueControlLine(hm::EncodePlayReceiptFrame(tid, stage, NowEpochMs()));
         };
         acb.on_play_finished = [this](const std::string& tid, uint64_t played_ms) {
             if (!client_.IsConnected()) return;
-            client_.SendLine(hm::EncodePlayFinishedFrame(device_id_, tid, played_ms, NowEpochMs()));
+            client_.EnqueueControlLine(
+                hm::EncodePlayFinishedFrame(device_id_, tid, played_ms, NowEpochMs()));
         };
         acb.on_stop_receipt = [this](const std::string& tid, uint64_t played_ms) {
             if (!client_.IsConnected()) return;
-            client_.SendLine(hm::EncodeStopReceiptFrame(tid, "device_confirmed", played_ms));
+            client_.EnqueueControlLine(
+                hm::EncodeStopReceiptFrame(tid, "device_confirmed", played_ms));
         };
         acb.on_echo_health_changed = [this](hm::EchoHealthState health, uint64_t degraded_ms) {
             if (!client_.IsConnected()) return;
-            client_.SendLine(hm::EncodeEchoHealthFrame(
+            client_.EnqueueControlLine(hm::EncodeEchoHealthFrame(
                 device_id_, hm::EchoHealthToString(health), degraded_ms));
         };
 
@@ -143,7 +145,9 @@ public:
             }
         });
 
-        xTaskCreatePinnedToCore(NorthboundTaskEntry, "hm_nb", 8192, this, 4, nullptr, 0);
+        // Generous 12 KiB stack so eager PNG (lodepng) & Baseline JPEG (tjpgd) decoding
+        // inside HandleCoreFrame has ample headroom without risking stack overflow.
+        xTaskCreatePinnedToCore(NorthboundTaskEntry, "hm_nb", 12288, this, 4, nullptr, 0);
 
         // Main loop: process queued button/touch actions immediately (off esp_timer & LVGL)
         // and push 1 Hz telemetry snapshots to DisplayInterface.
@@ -302,11 +306,14 @@ private:
                                  "唤醒: %s", settings_.wake_keyword.c_str());
 
         // Decision A3: emit Keyword by default, with NVS/Kconfig fallback to Wake.
+        // Enqueue via non-blocking control TX queue so Wi-Fi stalls never freeze hm_afe.
         if (settings_.wake_mode == "wake") {
-            client_.SendLine(hm::EncodeWakeFrame(device_id_, NowEpochMs(), client_.NextSeq()));
+            client_.EnqueueControlLine(
+                hm::EncodeWakeFrame(device_id_, NowEpochMs(), client_.NextSeq()));
         } else {
-            client_.SendLine(hm::EncodeKeywordFrame(device_id_, NowEpochMs(), client_.NextSeq(),
-                                                    settings_.wake_keyword, false, rms_dbfs));
+            client_.EnqueueControlLine(hm::EncodeKeywordFrame(
+                device_id_, NowEpochMs(), client_.NextSeq(), settings_.wake_keyword, false,
+                rms_dbfs));
         }
     }
 
@@ -345,12 +352,13 @@ private:
         if (codec == nullptr) return;
         const int next = std::clamp(codec->OutputVolume() + delta, 0, 100);
         codec->SetOutputVolume(next);
+        const int effective = codec->OutputVolume();
         if (auto* disp = board_->GetDisplay(); disp != nullptr) {
-            disp->ShowNotification("音量 " + std::to_string(next));
+            disp->ShowNotification("音量 " + std::to_string(effective));
         }
         if (client_.IsConnected()) {
-            client_.SendLine(hm::EncodeVolumeReceiptFrame(
-                "local_key", device_id_, static_cast<double>(next) / 100.0));
+            client_.EnqueueControlLine(hm::EncodeVolumeReceiptFrame(
+                "local_key", device_id_, static_cast<double>(effective) / 100.0));
         }
     }
 

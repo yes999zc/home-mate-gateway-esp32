@@ -41,16 +41,19 @@ BoxAudioCodec::BoxAudioCodec(i2c_master_bus_handle_t i2c_bus,
                              uint8_t es7210_addr,
                              bool input_reference,
                              int initial_volume,
+                             int max_output_volume,
                              float input_gain,
                              int ref_gain_channel,
                              float ref_gain,
                              float pa_voltage)
     : sample_rate_(sample_rate),
       input_reference_(input_reference),
+      max_output_volume_(std::clamp(max_output_volume, 0, 100)),
       input_gain_(input_gain),
       ref_gain_channel_(ref_gain_channel),
       ref_gain_(ref_gain) {
-    output_volume_.store(std::clamp(initial_volume, 0, 100), std::memory_order_relaxed);
+    output_volume_.store(std::clamp(initial_volume, 0, max_output_volume_),
+                         std::memory_order_relaxed);
     CreateDuplexChannels(mclk, bclk, ws, dout, din);
 
     audio_codec_i2s_cfg_t i2s_cfg = {};
@@ -180,7 +183,11 @@ void BoxAudioCodec::CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gpio_
 }
 
 void BoxAudioCodec::SetOutputVolume(int volume) {
-    const int clamped = std::clamp(volume, 0, 100);
+    const int clamped = std::clamp(volume, 0, max_output_volume_);
+    if (volume > max_output_volume_) {
+        ESP_LOGI(kTag, "Capping requested volume %d -> %d (hardware PA safety limit)", volume,
+                 clamped);
+    }
     std::lock_guard<std::mutex> lock(ctrl_mutex_);
     RetryCodecI2cOnTimeout("esp_codec_dev_set_out_vol",
                            [&]() { return esp_codec_dev_set_out_vol(output_dev_, clamped); });

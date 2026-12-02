@@ -45,13 +45,52 @@ int main() {
         assert(!d.echo_gated);
         assert(d.health == hm::EchoHealthState::kHealthy);
 
-        // Simulated AEC degradation (missing ref or zero ERLE for 4 consecutive blocks) -> fail-closed
+        // Simulated AEC degradation (missing ref while loud raw+cleaned mic for 4 blocks) -> fail-closed
         for (int i = 0; i < 4; ++i) {
             d = gate.ProcessBlock({true, -120.0f, -15.0f, -15.0f, false, quiet_pcm.data(), quiet_pcm.size()});
         }
         assert(d.health == hm::EchoHealthState::kDegraded);
         assert(d.echo_gated);
         assert(gate.degraded_ms() >= 80);
+    }
+
+    // --- Mode A Regression (P1-2): Quiet playback pauses & low speaker volume MUST NOT trip kDegraded ---
+    {
+        hm::DuplexEchoGate::Config cfg;
+        cfg.has_hw_reference = true;
+        cfg.confirm_double_talk = false;
+        cfg.onset_guard_blocks = 2;
+        hm::DuplexEchoGate gate(cfg);
+
+        // Pass onset guard with normal playback
+        for (int i = 0; i < 2; ++i) {
+            auto d = gate.ProcessBlock({true, -20.0f, -22.0f, -40.0f, false, quiet_pcm.data(), quiet_pcm.size()});
+            assert(d.echo_gated);
+        }
+
+        // 10 consecutive blocks of quiet TTS pause / low volume (ref < -45 dBFS, quiet ambient mic -55 dBFS)
+        for (int i = 0; i < 10; ++i) {
+            auto d = gate.ProcessBlock({true, -65.0f, -55.0f, -55.0f, false, quiet_pcm.data(), quiet_pcm.size()});
+            assert(d.health == hm::EchoHealthState::kHealthy);
+            assert(!d.echo_gated);
+        }
+        assert(gate.degraded_ms() == 0);
+
+        // 10 consecutive blocks of user talking during quiet playback pause (ref < -45 dBFS, vad=true)
+        for (int i = 0; i < 10; ++i) {
+            auto d = gate.ProcessBlock({true, -70.0f, -20.0f, -20.0f, true, speech_pcm.data(), speech_pcm.size()});
+            assert(d.health == hm::EchoHealthState::kHealthy);
+            assert(!d.echo_gated);
+        }
+        assert(gate.degraded_ms() == 0);
+
+        // Active loud reference with unconverged AEC (erle = 1 dB, vad=false) MUST still degrade
+        hm::DuplexEchoGate::BlockDecision d;
+        for (int i = 0; i < 4; ++i) {
+            d = gate.ProcessBlock({true, -18.0f, -16.0f, -17.0f, false, quiet_pcm.data(), quiet_pcm.size()});
+        }
+        assert(d.health == hm::EchoHealthState::kDegraded);
+        assert(d.echo_gated);
     }
 
     // --- Mode B: 2-block (160 ms) double-talk confirm + 160 ms local preroll + hangover + tail ---

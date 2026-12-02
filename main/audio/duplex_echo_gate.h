@@ -62,6 +62,7 @@ public:
         uint32_t post_play_tail_blocks = 4;    // 4 x 80 ms = 320 ms reverb tail
         uint32_t preroll_blocks = 2;           // 2 x 80 ms = 160 ms local pre-roll
         float min_ref_active_dbfs = -45.0f;    // HW ref considered active above this
+        float min_raw_mic_for_missing_ref_dbfs = -32.0f;  // mic must be loud to flag dead HW ref
         float min_erle_healthy_db = 4.0f;      // min ERLE when pure echo to mark AEC converged
         float min_dt_cleaned_dbfs = -34.0f;    // min post-AEC speech level for DT confirm
         float max_degraded_cleaned_dbfs = -14.0f;  // residual louder than ref indicates AEC failure
@@ -172,13 +173,20 @@ public:
         // Update AEC health telemetry while playback is live.
         if (in.playback_live) {
             const bool ref_present = in.ref_rms_dbfs >= cfg_.min_ref_active_dbfs;
-            // Detect broken/unconverged AEC: strong reference present, zero/negative
+            // Quiet playback pauses / low speaker volume have ref_rms < -45 dBFS and quiet mic;
+            // NEVER falsely trip kDegraded on those. Only flag a missing/broken HW reference
+            // when the raw & cleaned mic are simultaneously loud without near-end VAD speech.
+            const bool missing_ref_while_loud =
+                !ref_present && !in.vad_speech &&
+                in.raw_mic_rms_dbfs >= cfg_.min_raw_mic_for_missing_ref_dbfs &&
+                in.cleaned_rms_dbfs >= cfg_.min_raw_mic_for_missing_ref_dbfs;
+            // Detect broken/unconverged AEC when active reference is present: zero/negative
             // echo reduction AND loud cleaned residual without VAD speech.
             const bool aec_looks_broken =
-                !ref_present ||
-                (erle_db < 1.0f && in.cleaned_rms_dbfs > cfg_.max_degraded_cleaned_dbfs &&
-                 !in.vad_speech) ||
-                (erle_db < cfg_.min_erle_healthy_db && !in.vad_speech &&
+                missing_ref_while_loud ||
+                (ref_present && erle_db < 1.0f &&
+                 in.cleaned_rms_dbfs > cfg_.max_degraded_cleaned_dbfs && !in.vad_speech) ||
+                (ref_present && erle_db < cfg_.min_erle_healthy_db && !in.vad_speech &&
                  in.cleaned_rms_dbfs > (in.ref_rms_dbfs - 3.0f));
             if (aec_looks_broken) {
                 if (degraded_streak_ < 100) {

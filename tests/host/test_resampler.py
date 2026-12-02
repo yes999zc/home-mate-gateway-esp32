@@ -50,7 +50,7 @@ int main() {
         assert(out[100] == 10000);
     }
 
-    // 24 kHz interleaved [MIC, REF] -> 16 kHz interleaved [MIC, REF] exact 3:2 ratio
+    // 24 kHz interleaved [MIC, REF] -> 16 kHz interleaved [MIC, REF] exact 3:2 ratio + DC unity gain
     {
         hm::Stereo24kTo16kDownsampler ds;
         std::vector<int16_t> in(768 * 2);  // 768 stereo frames @ 24 kHz = 32 ms
@@ -61,11 +61,75 @@ int main() {
         std::vector<int16_t> out;
         ds.Process(in.data(), 768, &out);
         assert(out.size() == 512 * 2);  // Exact 512 stereo frames @ 16 kHz
-        for (size_t i = 0; i < 512; ++i) {
+        for (size_t i = hm::Stereo24kTo16kDownsampler::kWarmupOutputFrames; i < 512; ++i) {
             assert(out[i * 2] == 1200);
             assert(out[i * 2 + 1] == -3400);
         }
     }
+
+    // Polyphase anti-aliasing FIR impulse response: finite support, symmetric energy,
+    // and identical impulse response across MIC and REF channels (zero relative group delay).
+    {
+        hm::Stereo24kTo16kDownsampler ds;
+        std::vector<int16_t> in(96 * 2, 0);
+        in[30 * 2] = 20000;      // MIC impulse at frame 30
+        in[30 * 2 + 1] = -20000; // REF inverted impulse at frame 30
+        std::vector<int16_t> out;
+        ds.Process(in.data(), 96, &out);
+        assert(out.size() == 64 * 2);
+        int16_t peak_m = 0;
+        size_t peak_idx = 0;
+        double sum_m = 0.0;
+        for (size_t i = 0; i < 64; ++i) {
+            const int16_t m = out[i * 2];
+            const int16_t r = out[i * 2 + 1];
+            assert(m == -r);  // Exact matched linear-phase response on MIC and REF
+            sum_m += static_cast<double>(m);
+            if (m > peak_m) {
+                peak_m = m;
+                peak_idx = i;
+            }
+        }
+        assert(peak_m > 8000);
+        assert(peak_idx >= 22 && peak_idx <= 26);
+        // Integral of impulse response for 3:2 decimation is ~2/3 * input impulse amplitude.
+        assert(std::abs(sum_m - (20000.0 * 2.0 / 3.0)) < 250.0);
+    }
+
+    // Frequency response: passband speech (1 kHz & 4 kHz) preserved within +-0.5 dB,
+    // stopband above 16 kHz Nyquist (10 kHz & 11 kHz) attenuated > 35 dB (anti-aliasing).
+    auto measure_rms = [](double freq_hz) -> double {
+        hm::Stereo24kTo16kDownsampler ds;
+        const size_t frames_24k = 2400;  // 100 ms @ 24 kHz
+        std::vector<int16_t> in(frames_24k * 2);
+        for (size_t i = 0; i < frames_24k; ++i) {
+            const double t = static_cast<double>(i) / 24000.0;
+            const int16_t s = static_cast<int16_t>(std::sin(2.0 * 3.14159265358979 * freq_hz * t) * 16000.0);
+            in[i * 2] = s;
+            in[i * 2 + 1] = s;
+        }
+        std::vector<int16_t> out;
+        ds.Process(in.data(), frames_24k, &out);
+        const size_t out_frames = out.size() / 2;
+        assert(out_frames == 1600);
+        double sq = 0.0;
+        const size_t start = 32;
+        for (size_t i = start; i < out_frames; ++i) {
+            const double v = static_cast<double>(out[i * 2]);
+            sq += v * v;
+        }
+        return std::sqrt(sq / static_cast<double>(out_frames - start));
+    };
+
+    const double ref_rms = 16000.0 / std::sqrt(2.0);
+    const double db_1k = 20.0 * std::log10(measure_rms(1000.0) / ref_rms);
+    const double db_4k = 20.0 * std::log10(measure_rms(4000.0) / ref_rms);
+    const double db_10k = 20.0 * std::log10(std::max(measure_rms(10000.0), 1e-6) / ref_rms);
+    const double db_11k = 20.0 * std::log10(std::max(measure_rms(11000.0), 1e-6) / ref_rms);
+    assert(std::abs(db_1k) < 0.2);
+    assert(std::abs(db_4k) < 0.5);
+    assert(db_10k < -38.0);
+    assert(db_11k < -50.0);
 
     std::cout << "test_resampler: ALL PASSED\n";
     return 0;

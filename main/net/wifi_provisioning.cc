@@ -3,7 +3,9 @@
 
 #include "net/wifi_provisioning.h"
 
+#include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <esp_event.h>
 #include <esp_log.h>
@@ -20,6 +22,7 @@ namespace {
 constexpr const char* kTag = "HM_WIFI";
 constexpr const char* kNvsNs = "hm_gw";
 constexpr int kMaxStaRetries = 8;
+constexpr size_t kMaxPortalBodyBytes = 2048;
 
 std::string ReadNvsString(nvs_handle_t h, const char* key, const char* def = "") {
     size_t len = 0;
@@ -42,7 +45,9 @@ std::string UrlDecode(const std::string& in) {
     for (size_t i = 0; i < in.size(); ++i) {
         if (in[i] == '+') {
             out.push_back(' ');
-        } else if (in[i] == '%' && i + 2 < in.size()) {
+        } else if (in[i] == '%' && i + 2 < in.size() &&
+                   std::isxdigit(static_cast<unsigned char>(in[i + 1])) &&
+                   std::isxdigit(static_cast<unsigned char>(in[i + 2]))) {
             char hex[3] = {in[i + 1], in[i + 2], '\0'};
             out.push_back(static_cast<char>(std::strtol(hex, nullptr, 16)));
             i += 2;
@@ -51,6 +56,27 @@ std::string UrlDecode(const std::string& in) {
         }
     }
     return out;
+}
+
+bool ParsePortString(const std::string& raw, uint16_t* out_port) {
+    if (raw.empty() || out_port == nullptr || raw.size() > 5) {
+        return false;
+    }
+    uint32_t value = 0;
+    for (char c : raw) {
+        if (!std::isdigit(static_cast<unsigned char>(c))) {
+            return false;
+        }
+        value = value * 10U + static_cast<uint32_t>(c - '0');
+        if (value > 65535U) {
+            return false;
+        }
+    }
+    if (value == 0U) {
+        return false;
+    }
+    *out_port = static_cast<uint16_t>(value);
+    return true;
 }
 
 std::string ParseFormField(const std::string& body, const std::string& key) {
@@ -79,10 +105,12 @@ constexpr const char* kPortalHtml =
     "<label>Wi-Fi SSID</label><input name='ssid' required>"
     "<label>Wi-Fi Password</label><input name='psk' type='password'>"
     "<label>Core IP (leave empty for UDP auto-discovery)</label><input name='host'>"
+    "<label>Core Port (default 8932)</label><input name='core_port' type='number' min='1' max='65535' placeholder='8932'>"
     "<label>Core Token (optional)</label><input name='token' type='password'>"
     "<label>Wake Mode</label><select name='wake_mode'>"
-    "<option value='keyword'>Keyword (recommended)</option>"
+    "<option value='keyword' selected>Keyword (recommended)</option>"
     "<option value='wake'>Legacy Wake</option></select>"
+    "<label>Wake Keyword (optional, default 你好小智)</label><input name='wake_kw' placeholder='你好小智'>"
     "<button type='submit'>Save & Reboot</button></form></body></html>";
 }  // namespace
 
@@ -182,6 +210,7 @@ int WifiProvisioning::GetRssi() const {
 }
 
 std::string WifiProvisioning::GetConnectedSsid() const {
+    std::lock_guard<std::mutex> lock(cfg_mutex_);
     return active_cfg_.wifi_ssid;
 }
 
@@ -222,7 +251,10 @@ void WifiProvisioning::WifiEventHandler(void* arg, esp_event_base_t base, int32_
 
 bool WifiProvisioning::StartStaOrPortal(const GatewaySettings& cfg,
                                         std::function<void(bool)> on_link_changed) {
-    active_cfg_ = cfg;
+    {
+        std::lock_guard<std::mutex> lock(cfg_mutex_);
+        active_cfg_ = cfg;
+    }
     on_link_changed_ = std::move(on_link_changed);
 
     if (!initialized_.exchange(true)) {
@@ -239,8 +271,14 @@ bool WifiProvisioning::StartStaOrPortal(const GatewaySettings& cfg,
                                                    &WifiEventHandler, this));
     }
 
+    GatewaySettings local_cfg;
+    {
+        std::lock_guard<std::mutex> lock(cfg_mutex_);
+        local_cfg = active_cfg_;
+    }
+
     // Second fallback: check ESP-IDF's own nvs.net80211 STA configuration.
-    if (active_cfg_.wifi_ssid.empty()) {
+    if (local_cfg.wifi_ssid.empty()) {
         if (esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK) {
             wifi_config_t saved = {};
             if (esp_wifi_get_config(WIFI_IF_STA, &saved) == ESP_OK && saved.sta.ssid[0] != '\0') {
@@ -248,17 +286,22 @@ bool WifiProvisioning::StartStaOrPortal(const GatewaySettings& cfg,
                     strnlen(reinterpret_cast<const char*>(saved.sta.ssid), sizeof(saved.sta.ssid));
                 const size_t psk_len = strnlen(reinterpret_cast<const char*>(saved.sta.password),
                                                sizeof(saved.sta.password));
-                active_cfg_.wifi_ssid.assign(reinterpret_cast<const char*>(saved.sta.ssid),
-                                             ssid_len);
-                active_cfg_.wifi_psk.assign(reinterpret_cast<const char*>(saved.sta.password),
-                                            psk_len);
+                local_cfg.wifi_ssid.assign(reinterpret_cast<const char*>(saved.sta.ssid),
+                                           ssid_len);
+                local_cfg.wifi_psk.assign(reinterpret_cast<const char*>(saved.sta.password),
+                                          psk_len);
+                {
+                    std::lock_guard<std::mutex> lock(cfg_mutex_);
+                    active_cfg_.wifi_ssid = local_cfg.wifi_ssid;
+                    active_cfg_.wifi_psk = local_cfg.wifi_psk;
+                }
                 ESP_LOGI(kTag, "Loaded fallback Wi-Fi SSID '%s' from ESP-IDF net80211 NVS",
-                         active_cfg_.wifi_ssid.c_str());
+                         local_cfg.wifi_ssid.c_str());
             }
         }
     }
 
-    if (active_cfg_.wifi_ssid.empty()) {
+    if (local_cfg.wifi_ssid.empty()) {
         EnterConfigPortal();
         return false;
     }
@@ -267,12 +310,12 @@ bool WifiProvisioning::StartStaOrPortal(const GatewaySettings& cfg,
     StopPortalHttpServer();
 
     wifi_config_t sta_cfg = {};
-    std::strncpy(reinterpret_cast<char*>(sta_cfg.sta.ssid), active_cfg_.wifi_ssid.c_str(),
+    std::strncpy(reinterpret_cast<char*>(sta_cfg.sta.ssid), local_cfg.wifi_ssid.c_str(),
                  sizeof(sta_cfg.sta.ssid) - 1);
-    std::strncpy(reinterpret_cast<char*>(sta_cfg.sta.password), active_cfg_.wifi_psk.c_str(),
+    std::strncpy(reinterpret_cast<char*>(sta_cfg.sta.password), local_cfg.wifi_psk.c_str(),
                  sizeof(sta_cfg.sta.password) - 1);
     sta_cfg.sta.threshold.authmode =
-        active_cfg_.wifi_psk.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA_PSK;
+        local_cfg.wifi_psk.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA_PSK;
     sta_cfg.sta.pmf_cfg.capable = true;
     sta_cfg.sta.pmf_cfg.required = false;
 
@@ -280,7 +323,7 @@ bool WifiProvisioning::StartStaOrPortal(const GatewaySettings& cfg,
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_cfg));
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     ESP_ERROR_CHECK(esp_wifi_start());
-    ESP_LOGI(kTag, "Connecting Wi-Fi STA to '%s'...", active_cfg_.wifi_ssid.c_str());
+    ESP_LOGI(kTag, "Connecting Wi-Fi STA to '%s'...", local_cfg.wifi_ssid.c_str());
     return true;
 }
 
@@ -350,24 +393,50 @@ esp_err_t WifiProvisioning::PortalGetHandler(httpd_req_t* req) {
 
 esp_err_t WifiProvisioning::PortalPostHandler(httpd_req_t* req) {
     auto* self = static_cast<WifiProvisioning*>(req->user_ctx);
-    const size_t len = std::min<size_t>(req->content_len, 1024);
+    if (req->content_len > kMaxPortalBodyBytes) {
+        httpd_resp_set_status(req, "413 Payload Too Large");
+        httpd_resp_set_type(req, "text/plain; charset=utf-8");
+        httpd_resp_sendstr(req, "Payload too large");
+        return ESP_OK;
+    }
+    const size_t len = static_cast<size_t>(req->content_len);
     std::string body(len, '\0');
     int received = 0;
     while (static_cast<size_t>(received) < len) {
         const int r = httpd_req_recv(req, body.data() + received, len - received);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
         if (r <= 0) break;
         received += r;
     }
     body.resize(static_cast<size_t>(received));
 
-    GatewaySettings next = self->active_cfg_;
+    GatewaySettings next;
+    {
+        std::lock_guard<std::mutex> lock(self->cfg_mutex_);
+        next = self->active_cfg_;
+    }
     next.wifi_ssid = ParseFormField(body, "ssid");
     next.wifi_psk = ParseFormField(body, "psk");
     next.core_host = ParseFormField(body, "host");
+    const std::string port_str = ParseFormField(body, "core_port");
+    uint16_t parsed_port = 0;
+    if (!port_str.empty()) {
+        if (!ParsePortString(port_str, &parsed_port)) {
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid core_port (1..65535)");
+            return ESP_OK;
+        }
+        next.core_port = parsed_port;
+    }
     next.auth_token = ParseFormField(body, "token");
     const std::string wm = ParseFormField(body, "wake_mode");
     if (wm == "keyword" || wm == "wake") {
         next.wake_mode = wm;
+    }
+    const std::string wk = ParseFormField(body, "wake_kw");
+    if (!wk.empty()) {
+        next.wake_keyword = wk;
     }
 
     if (next.wifi_ssid.empty()) {
@@ -375,6 +444,10 @@ esp_err_t WifiProvisioning::PortalPostHandler(httpd_req_t* req) {
         return ESP_OK;
     }
     self->SaveSettings(next);
+    {
+        std::lock_guard<std::mutex> lock(self->cfg_mutex_);
+        self->active_cfg_ = next;
+    }
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_sendstr(req, "<h3>Saved! Rebooting...</h3>");
     vTaskDelay(pdMS_TO_TICKS(800));

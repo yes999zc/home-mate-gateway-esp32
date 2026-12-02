@@ -255,6 +255,7 @@ private:
             ES8311_CODEC_DEFAULT_ADDR,
             ES7210_CODEC_DEFAULT_ADDR,
             true,
+            CONFIG_HM_CHD_DEFAULT_VOLUME,
             CONFIG_HM_CHD_DEFAULT_VOLUME);
     }
 
