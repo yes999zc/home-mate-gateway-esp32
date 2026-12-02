@@ -132,6 +132,12 @@ int main() {
     assert(hm::ParseCoreFrame(unk_json, std::strlen(unk_json), &f));
     assert(f.type == hm::CoreFrameType::kUnknown);
 
+    // 6a. Numeric range / UB guard on huge or negative u64 fields
+    const char* huge_u64_json = R"({"type":"display_image","device":"esp32s3-aabbcc","task_id":"IMG-UB","format":"png","width":1e30,"height":-5,"image_b64":"AAAA","duration_ms":1e40})";
+    assert(hm::ParseCoreFrame(huge_u64_json, std::strlen(huge_u64_json), &f));
+    assert(f.type == hm::CoreFrameType::kDisplayImage);
+    assert(f.image_width == 0 && f.image_height == 0 && f.duration_ms == 8000);
+
     // 6b. PlayBegin / Play audio.format validation
     assert(hm::IsSupportedPlaybackAudioFormat("pcm_s16le", true));
     assert(hm::IsSupportedPlaybackAudioFormat("s16le", true));

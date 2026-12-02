@@ -49,9 +49,13 @@ std::string UrlDecode(const std::string& in) {
                    std::isxdigit(static_cast<unsigned char>(in[i + 1])) &&
                    std::isxdigit(static_cast<unsigned char>(in[i + 2]))) {
             char hex[3] = {in[i + 1], in[i + 2], '\0'};
-            out.push_back(static_cast<char>(std::strtol(hex, nullptr, 16)));
+            const long byte = std::strtol(hex, nullptr, 16);
+            // Strip embedded NUL bytes so C-string NVS/Wi-Fi APIs never truncate silently.
+            if (byte > 0 && byte <= 0xFF) {
+                out.push_back(static_cast<char>(byte));
+            }
             i += 2;
-        } else {
+        } else if (in[i] != '\0') {
             out.push_back(in[i]);
         }
     }
@@ -448,8 +452,17 @@ esp_err_t WifiProvisioning::PortalPostHandler(httpd_req_t* req) {
         next.wake_keyword = wk;
     }
 
-    if (next.wifi_ssid.empty()) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing SSID");
+    if (next.wifi_ssid.empty() || next.wifi_ssid.size() > 32) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "SSID must be 1..32 bytes");
+        return ESP_OK;
+    }
+    if (next.wifi_psk.size() > 64) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Wi-Fi password exceeds 64 bytes");
+        return ESP_OK;
+    }
+    if (next.core_host.size() > 128 || next.auth_token.size() > 256 ||
+        next.wake_keyword.size() > 64) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Provisioning field exceeds max length");
         return ESP_OK;
     }
     self->SaveSettings(next);
