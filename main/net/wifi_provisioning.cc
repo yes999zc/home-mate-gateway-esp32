@@ -103,26 +103,41 @@ bool WifiProvisioning::LoadSettings(GatewaySettings* out) {
     out->wake_keyword = CONFIG_HM_WAKE_KEYWORD;
 
     nvs_handle_t h = 0;
-    if (nvs_open(kNvsNs, NVS_READONLY, &h) != ESP_OK) {
-        return false;
+    if (nvs_open(kNvsNs, NVS_READONLY, &h) == ESP_OK) {
+        out->wifi_ssid = ReadNvsString(h, "ssid");
+        out->wifi_psk = ReadNvsString(h, "psk");
+        out->core_host = ReadNvsString(h, "core_host");
+        uint16_t port = 0;
+        if (nvs_get_u16(h, "core_port", &port) == ESP_OK && port > 0) {
+            out->core_port = port;
+        }
+        out->auth_token = ReadNvsString(h, "auth_token");
+        std::string wm = ReadNvsString(h, "wake_mode");
+        if (wm == "keyword" || wm == "wake") {
+            out->wake_mode = wm;
+        }
+        std::string wk = ReadNvsString(h, "wake_kw");
+        if (!wk.empty()) {
+            out->wake_keyword = wk;
+        }
+        nvs_close(h);
     }
-    out->wifi_ssid = ReadNvsString(h, "ssid");
-    out->wifi_psk = ReadNvsString(h, "psk");
-    out->core_host = ReadNvsString(h, "core_host");
-    uint16_t port = 0;
-    if (nvs_get_u16(h, "core_port", &port) == ESP_OK && port > 0) {
-        out->core_port = port;
+
+    // Fallback: reuse existing STA credentials stored in legacy NVS namespace "wifi"
+    // so flashing over an already-provisioned board joins the LAN without SoftAP re-entry.
+    if (out->wifi_ssid.empty()) {
+        nvs_handle_t lh = 0;
+        if (nvs_open("wifi", NVS_READONLY, &lh) == ESP_OK) {
+            const std::string legacy_ssid = ReadNvsString(lh, "ssid");
+            if (!legacy_ssid.empty()) {
+                out->wifi_ssid = legacy_ssid;
+                out->wifi_psk = ReadNvsString(lh, "password");
+                ESP_LOGI(kTag, "Loaded fallback Wi-Fi SSID '%s' from legacy NVS",
+                         out->wifi_ssid.c_str());
+            }
+            nvs_close(lh);
+        }
     }
-    out->auth_token = ReadNvsString(h, "auth_token");
-    std::string wm = ReadNvsString(h, "wake_mode");
-    if (wm == "keyword" || wm == "wake") {
-        out->wake_mode = wm;
-    }
-    std::string wk = ReadNvsString(h, "wake_kw");
-    if (!wk.empty()) {
-        out->wake_keyword = wk;
-    }
-    nvs_close(h);
     return !out->wifi_ssid.empty();
 }
 
@@ -222,7 +237,26 @@ bool WifiProvisioning::StartStaOrPortal(const GatewaySettings& cfg,
                                                    &WifiEventHandler, this));
     }
 
-    if (cfg.wifi_ssid.empty()) {
+    // Second fallback: check ESP-IDF's own nvs.net80211 STA configuration.
+    if (active_cfg_.wifi_ssid.empty()) {
+        if (esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK) {
+            wifi_config_t saved = {};
+            if (esp_wifi_get_config(WIFI_IF_STA, &saved) == ESP_OK && saved.sta.ssid[0] != '\0') {
+                const size_t ssid_len =
+                    strnlen(reinterpret_cast<const char*>(saved.sta.ssid), sizeof(saved.sta.ssid));
+                const size_t psk_len = strnlen(reinterpret_cast<const char*>(saved.sta.password),
+                                               sizeof(saved.sta.password));
+                active_cfg_.wifi_ssid.assign(reinterpret_cast<const char*>(saved.sta.ssid),
+                                             ssid_len);
+                active_cfg_.wifi_psk.assign(reinterpret_cast<const char*>(saved.sta.password),
+                                            psk_len);
+                ESP_LOGI(kTag, "Loaded fallback Wi-Fi SSID '%s' from ESP-IDF net80211 NVS",
+                         active_cfg_.wifi_ssid.c_str());
+            }
+        }
+    }
+
+    if (active_cfg_.wifi_ssid.empty()) {
         EnterConfigPortal();
         return false;
     }
@@ -231,18 +265,20 @@ bool WifiProvisioning::StartStaOrPortal(const GatewaySettings& cfg,
     StopPortalHttpServer();
 
     wifi_config_t sta_cfg = {};
-    std::strncpy(reinterpret_cast<char*>(sta_cfg.sta.ssid), cfg.wifi_ssid.c_str(),
+    std::strncpy(reinterpret_cast<char*>(sta_cfg.sta.ssid), active_cfg_.wifi_ssid.c_str(),
                  sizeof(sta_cfg.sta.ssid) - 1);
-    std::strncpy(reinterpret_cast<char*>(sta_cfg.sta.password), cfg.wifi_psk.c_str(),
+    std::strncpy(reinterpret_cast<char*>(sta_cfg.sta.password), active_cfg_.wifi_psk.c_str(),
                  sizeof(sta_cfg.sta.password) - 1);
     sta_cfg.sta.threshold.authmode =
-        cfg.wifi_psk.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+        active_cfg_.wifi_psk.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA_PSK;
+    sta_cfg.sta.pmf_cfg.capable = true;
+    sta_cfg.sta.pmf_cfg.required = false;
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_cfg));
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     ESP_ERROR_CHECK(esp_wifi_start());
-    ESP_LOGI(kTag, "Connecting Wi-Fi STA to '%s'...", cfg.wifi_ssid.c_str());
+    ESP_LOGI(kTag, "Connecting Wi-Fi STA to '%s'...", active_cfg_.wifi_ssid.c_str());
     return true;
 }
 

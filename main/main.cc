@@ -126,6 +126,13 @@ public:
         audio_ = std::make_unique<hm::AudioPipeline>(board_->GetAudioCodec(), sr_models,
                                                      confirm_dt, std::move(acb));
         audio_->Start();
+        ESP_LOGI(kTag, "Boot heap: internal=%lu KB (min=%lu KB), psram=%lu KB (min=%lu KB)",
+                 static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                 static_cast<unsigned long>(
+                     heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                 static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
+                 static_cast<unsigned long>(
+                     heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM) / 1024));
 
         wifi_.StartStaOrPortal(settings_, [this](bool up) {
             UiLog::GetInstance().Add(up ? UiLogLevel::kInfo : UiLogLevel::kWarn,
@@ -304,7 +311,7 @@ private:
     }
 
     void HandleActionPress() {
-        if (!wifi_.IsConnected() && settings_.wifi_ssid.empty()) {
+        if (!wifi_.IsConnected() && wifi_.GetConnectedSsid().empty()) {
             wifi_.EnterConfigPortal();
             return;
         }

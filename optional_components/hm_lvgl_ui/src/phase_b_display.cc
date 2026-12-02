@@ -711,9 +711,10 @@ bool PhaseBDisplay::ShowDisplayImage(const uint8_t* data, size_t len, uint32_t d
     if (media_timer_ != nullptr) {
         lv_timer_set_repeat_count(media_timer_, 1);  // one-shot auto-dismiss
     }
-    ESP_LOGI(kTag, "Showing DisplayImage %ux%u (%u B) for %u ms",
+    ESP_LOGI(kTag, "Showing DisplayImage %ux%u (%u B) for %u ms (psram_free=%lu KB)",
              static_cast<unsigned>(meta.width), static_cast<unsigned>(meta.height),
-             static_cast<unsigned>(len), static_cast<unsigned>(clamped_ms));
+             static_cast<unsigned>(len), static_cast<unsigned>(clamped_ms),
+             static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
     return true;
 }
 
@@ -724,6 +725,7 @@ void PhaseBDisplay::DismissDisplayImage() {
 }
 
 void PhaseBDisplay::DismissMediaLocked() {
+    const bool was_active = media_active_ || (media_buf_ != nullptr);
     if (media_timer_ != nullptr) {
         lv_timer_delete(media_timer_);
         media_timer_ = nullptr;
@@ -743,6 +745,10 @@ void PhaseBDisplay::DismissMediaLocked() {
         media_buf_ = nullptr;
     }
     std::memset(&media_dsc_, 0, sizeof(media_dsc_));
+    if (was_active) {
+        ESP_LOGI(kTag, "Dismissed DisplayImage (psram_free=%lu KB)",
+                 static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    }
 }
 
 bool PhaseBDisplay::SetRotated180(bool rotated) {

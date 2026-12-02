@@ -7,6 +7,7 @@
 #ifdef CONFIG_HM_BOARD_CHD_BOX_LCD35
 
 #include <button_gpio.h>
+#include <cstdio>
 #include <driver/i2c_master.h>
 #include <esp_log.h>
 #include <esp_partition.h>
@@ -53,8 +54,9 @@ public:
                  static_cast<int>(esp_reset_reason()));
 
         InitI2c();
+        const bool imu_ok = imu_.Init(i2c_bus_);
         InitDisplayAndTouch();
-        InitRotation();
+        InitRotation(imu_ok);
         InitAudio();
         InitPowerManager();
         InitBootButton();
@@ -94,6 +96,20 @@ private:
         cfg.flags.enable_internal_pullup = 1;
         ESP_ERROR_CHECK(i2c_new_master_bus(&cfg, &i2c_bus_));
         RegisterSharedI2cBus(i2c_bus_);
+
+        char found[128] = {};
+        size_t pos = 0;
+        int count = 0;
+        for (uint8_t addr = 0x08; addr <= 0x77; ++addr) {
+            if (i2c_master_probe(i2c_bus_, addr, 20) == ESP_OK) {
+                ++count;
+                const int n = std::snprintf(found + pos, sizeof(found) - pos, " 0x%02X", addr);
+                if (n > 0 && pos + static_cast<size_t>(n) < sizeof(found)) {
+                    pos += static_cast<size_t>(n);
+                }
+            }
+        }
+        ESP_LOGI(kTag, "I2C1 scan (%d device(s)):%s", count, count > 0 ? found : " (none)");
     }
 
     void InitDisplayAndTouch() {
@@ -189,7 +205,7 @@ private:
         nvs_close(h);
     }
 
-    void InitRotation() {
+    void InitRotation(bool imu_ok) {
         ScreenRotationController::Config cfg;
         cfg.vertical_axis = GravityAxis::kAxisY;
         cfg.rotated180_when_positive = false;
@@ -197,7 +213,6 @@ private:
         cfg.debounce_samples = 2;  // 2 x 500 ms = 1 s steady hold
         cfg.default_rotated_180 = LoadRotationNvs(true);
 
-        const bool imu_ok = imu_.Init(i2c_bus_);
         int16_t ax = 0, ay = 0, az = 0;
         bool have_sample = false;
         if (imu_ok) {
@@ -216,6 +231,8 @@ private:
             if (have_sample) rot_ctrl_.SeedFromAccel(ax, ay, az);
             initial_rot = rot_ctrl_.rotated_180();
         }
+        ESP_LOGI(kTag, "Rotation init: angle=%d imu=%d sample=%d accel=(%d,%d,%d) mg",
+                 initial_rot ? 180 : 0, imu_ok ? 1 : 0, have_sample ? 1 : 0, ax, ay, az);
         if (display_) {
             display_->SetRotated180(initial_rot);
             if (imu_ok) {

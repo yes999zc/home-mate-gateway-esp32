@@ -46,7 +46,9 @@ bool AudioPipeline::Start() {
     codec_->EnableOutput(true);
     UpdateWakeNetGate();
 
-    xTaskCreatePinnedToCore(CaptureTaskEntry, "hm_cap", 6144, this, 6, &capture_task_, 0);
+    // Pin I2S capture to Core 1 alongside ESP-SR AFE so Wi-Fi bursts on Core 0
+    // (priority 23) do not starve DMA reads or trigger AFE ringbuffer underruns.
+    xTaskCreatePinnedToCore(CaptureTaskEntry, "hm_cap", 6144, this, 6, &capture_task_, 1);
     if (afe_.IsReady()) {
         xTaskCreatePinnedToCore(FetchTaskEntry, "hm_afe", 6144, this, 5, &fetch_task_, 1);
     }

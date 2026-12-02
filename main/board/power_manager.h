@@ -142,7 +142,11 @@ private:
             pct = ((avg - cfg_.adc_min) * 100U) / (cfg_.adc_max - cfg_.adc_min);
         }
         battery_level_.store(pct, std::memory_order_relaxed);
-        has_valid_reading_.store(true, std::memory_order_release);
+        const bool first_valid = !has_valid_reading_.exchange(true, std::memory_order_acq_rel);
+        if (first_valid) {
+            ESP_LOGI("HM_PWR", "Battery ADC ready: raw=%d pct=%lu%% charging=%d", raw,
+                     static_cast<unsigned long>(pct), is_charging_.load() ? 1 : 0);
+        }
     }
 
     Config cfg_;
