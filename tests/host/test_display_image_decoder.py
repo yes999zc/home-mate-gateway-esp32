@@ -141,6 +141,8 @@ void AssertRgb565Near(uint16_t px, uint8_t er, uint8_t eg, uint8_t eb, int tol) 
 #endif
 
 int main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
     // 1. Exact RGB565 bit packing
     assert(hm::PackRgb565(255, 0, 0) == 0xF800U);
     assert(hm::PackRgb565(0, 255, 0) == 0x07E0U);

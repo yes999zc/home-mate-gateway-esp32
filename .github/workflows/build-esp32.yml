@@ -29,7 +29,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build ${{ matrix.board.name }}
+        shell: bash
         run: |
+          source "${IDF_PATH:-/opt/esp/idf}/export.sh"
           idf.py -B "build-${{ matrix.board.name }}" \
             -DSDKCONFIG="build-${{ matrix.board.name }}/sdkconfig" \
             -DSDKCONFIG_DEFAULTS="${{ matrix.board.defaults }}" \
