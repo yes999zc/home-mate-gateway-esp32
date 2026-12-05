@@ -1,11 +1,11 @@
 # Home Mate ESP32 Device Gateway
 
-[![Website](https://img.shields.io/badge/Website-mymate.homes-1f6b45?style=flat-square)](https://mymate.homes)
+[![Website](https://img.shields.io/badge/Website-harness.fan-1f6b45?style=flat-square)](https://harness.fan)
 [![Release](https://img.shields.io/badge/Release-v0.1.1-2563EB?style=flat-square)](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.1.1)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL%203.0-blue.svg)](LICENSE)
 [![Protocol: Apache-2.0](https://img.shields.io/badge/Protocol-Apache%202.0-green.svg)](LICENSE-PROTOCOL-APACHE-2.0)
 
-[简体中文](README.zh-CN.md) · **English** · [Official Website (mymate.homes)](https://mymate.homes)
+[简体中文](README.zh-CN.md) · **English** · [Official Website (harness.fan)](https://harness.fan)
 
 Clean, standalone **ESP-IDF 6.1** device gateway connecting ESP32-S3 voice & smart-display terminals natively to **`hm-core` (`v0.5.1+`)** over **Home Mate Northbound Protocol v2** (TCP `:8932` NDJSON + UDP `:8933` LAN discovery).
 

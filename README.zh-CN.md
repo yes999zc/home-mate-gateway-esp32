@@ -1,11 +1,11 @@
 # Home Mate ESP32 设备网关
 
-[![Website](https://img.shields.io/badge/Website-mymate.homes-1f6b45?style=flat-square)](https://mymate.homes)
+[![Website](https://img.shields.io/badge/Website-harness.fan-1f6b45?style=flat-square)](https://harness.fan)
 [![Release](https://img.shields.io/badge/Release-v0.1.1-2563EB?style=flat-square)](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.1.1)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL%203.0-blue.svg)](LICENSE)
 [![Protocol: Apache-2.0](https://img.shields.io/badge/Protocol-Apache%202.0-green.svg)](LICENSE-PROTOCOL-APACHE-2.0)
 
-**简体中文** · [English](README.md) · [官方网站 (mymate.homes)](https://mymate.homes)
+**简体中文** · [English](README.md) · [官方网站 (harness.fan)](https://harness.fan)
 
 干净、独立的 **ESP-IDF 6.1** 设备网关仓库，让 ESP32-S3 桌面屏幕与语音终端通过 **Home Mate Northbound v2 协议**（TCP `:8932` NDJSON + UDP `:8933` 局域网自动发现）原生接入 **`hm-core`（`v0.5.1+`）**。
 
