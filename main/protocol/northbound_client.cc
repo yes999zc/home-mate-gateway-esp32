@@ -133,10 +133,12 @@ void NorthboundClient::RunTxLoop() {
 void NorthboundClient::Configure(const HelloDeviceDescriptor& descriptor,
                                  std::optional<uint32_t> aec_tail_ms,
                                  const std::string& auth_token,
-                                 Callbacks callbacks) {
+                                 Callbacks callbacks,
+                                 const std::string& profile_version) {
     descriptor_ = descriptor;
     aec_tail_ms_ = aec_tail_ms;
     auth_token_ = auth_token;
+    profile_version_ = profile_version;
     callbacks_ = std::move(callbacks);
 }
 
@@ -389,8 +391,11 @@ bool NorthboundClient::ConnectAndRun(const std::string& host, uint16_t port) {
         conn_epoch_.fetch_add(1, std::memory_order_acq_rel);
     }
 
-    // Send Northbound v2 Hello immediately.
-    const std::string hello = EncodeHelloFrame(descriptor_, aec_tail_ms_, auth_token_);
+    // Send Northbound v2 Hello immediately and timestamp for RTT estimation.
+    const std::string hello =
+        EncodeHelloFrame(descriptor_, aec_tail_ms_, auth_token_, profile_version_);
+    const int64_t hello_sent_ms = NowMs();
+    handshake_rtt_ms_.store(0, std::memory_order_release);
     if (!SendLine(hello)) {
         ESP_LOGW(kTag, "Failed to send Hello frame");
         std::lock_guard<std::mutex> lock(tx_mutex_);
@@ -480,6 +485,11 @@ bool NorthboundClient::ConnectAndRun(const std::string& host, uint16_t port) {
                 if (ParseCoreFrame(rx_buf_ + start, line_len, &frame)) {
                     if (!handshake_done) {
                         if (frame.type == CoreFrameType::kHelloAck) {
+                            const uint64_t rtt_ms =
+                                (now > hello_sent_ms)
+                                    ? static_cast<uint64_t>(now - hello_sent_ms)
+                                    : 0ULL;
+                            handshake_rtt_ms_.store(rtt_ms, std::memory_order_release);
                             handshake_done = true;
                             connected_.store(true, std::memory_order_release);
                             last_keepalive_ms = now;

@@ -30,6 +30,8 @@ struct AfeFetchFrame {
     // exact sample-weighted RMS averaging across 80 ms uplink block boundaries.
     float raw_mic_ms = 0.0f;
     float ref_ms = 0.0f;
+    // Estimated capture-to-fetch pipeline latency in ms (bounded to 600 ms).
+    uint64_t pipeline_lag_ms = 0;
 };
 
 class AfeEngine {

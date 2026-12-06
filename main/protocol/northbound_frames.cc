@@ -408,7 +408,8 @@ bool ParseWavPcm16(const uint8_t* bytes, size_t len, bool require_wav, ParsedWav
 
 std::string EncodeHelloFrame(const HelloDeviceDescriptor& dev,
                              std::optional<uint32_t> aec_tail_ms,
-                             const std::string& auth_token) {
+                             const std::string& auth_token,
+                             const std::string& profile_version) {
     cJSON* root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "type", "hello");
     cJSON_AddNumberToObject(root, "protocol", kProtocolVersion);
@@ -421,6 +422,9 @@ std::string EncodeHelloFrame(const HelloDeviceDescriptor& dev,
     cJSON_AddItemToArray(devices, BuildHelloDeviceObject(dev));
     if (aec_tail_ms.has_value()) {
         cJSON_AddNumberToObject(root, "aec_tail_ms", static_cast<double>(*aec_tail_ms));
+    }
+    if (!profile_version.empty()) {
+        cJSON_AddStringToObject(root, "profile_version", profile_version.c_str());
     }
     if (!auth_token.empty()) {
         cJSON_AddStringToObject(root, "auth_token", auth_token.c_str());
@@ -560,7 +564,10 @@ std::string EncodeKeywordFrame(const std::string& device,
                                uint64_t seq,
                                const std::string& keyword,
                                bool self_heard,
-                               std::optional<float> rms_dbfs) {
+                               std::optional<float> rms_dbfs,
+                               std::optional<uint64_t> lag_ms,
+                               std::optional<float> snr_db,
+                               const std::optional<std::string>& word_class) {
     cJSON* root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "type", "keyword");
     cJSON_AddStringToObject(root, "device", device.c_str());
@@ -570,6 +577,15 @@ std::string EncodeKeywordFrame(const std::string& device,
     cJSON_AddBoolToObject(root, "self_heard", self_heard);
     if (rms_dbfs.has_value() && std::isfinite(*rms_dbfs) && *rms_dbfs >= -200.0f) {
         cJSON_AddNumberToObject(root, "rms_dbfs", static_cast<double>(*rms_dbfs));
+    }
+    if (lag_ms.has_value()) {
+        cJSON_AddNumberToObject(root, "lag_ms", static_cast<double>(*lag_ms));
+    }
+    if (snr_db.has_value() && std::isfinite(*snr_db)) {
+        cJSON_AddNumberToObject(root, "snr_db", static_cast<double>(*snr_db));
+    }
+    if (word_class.has_value() && !word_class->empty()) {
+        cJSON_AddStringToObject(root, "class", word_class->c_str());
     }
     return SerializeAndFree(root);
 }

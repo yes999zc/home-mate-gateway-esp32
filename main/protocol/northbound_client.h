@@ -42,7 +42,8 @@ public:
     void Configure(const HelloDeviceDescriptor& descriptor,
                    std::optional<uint32_t> aec_tail_ms,
                    const std::string& auth_token,
-                   Callbacks callbacks);
+                   Callbacks callbacks,
+                   const std::string& profile_version = "");
 
     // Connect to host:port and run the blocking RX loop until disconnect or Stop().
     // Returns false if TCP connect or Hello handshake failed.
@@ -63,6 +64,9 @@ public:
 
     bool IsConnected() const { return connected_.load(std::memory_order_acquire); }
     uint64_t NextSeq() { return seq_.fetch_add(1, std::memory_order_relaxed); }
+    uint64_t LastHandshakeRttMs() const {
+        return handshake_rtt_ms_.load(std::memory_order_acquire);
+    }
 
 private:
     struct TxItem {
@@ -82,6 +86,7 @@ private:
     HelloDeviceDescriptor descriptor_;
     std::optional<uint32_t> aec_tail_ms_;
     std::string auth_token_;
+    std::string profile_version_;
     Callbacks callbacks_;
 
     std::mutex tx_mutex_;
@@ -90,6 +95,7 @@ private:
     std::atomic<bool> connected_{false};
     std::atomic<bool> stop_requested_{false};
     std::atomic<uint64_t> seq_{1};
+    std::atomic<uint64_t> handshake_rtt_ms_{0};
 
     std::atomic<bool> tx_task_running_{false};
     std::atomic<bool> tx_task_exited_{false};
