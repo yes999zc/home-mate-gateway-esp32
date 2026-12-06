@@ -67,6 +67,7 @@ python3 tests/host/test_resampler.py
 python3 tests/host/test_chd_rotation.py
 python3 tests/host/test_server_link_ui.py
 python3 tests/host/test_display_image_decoder.py
+python3 tests/host/test_web_flasher_bundle.py
 python3 tools/privacy_scan.py
 ```
 
@@ -83,7 +84,18 @@ idf.py -B build-cube -DSDKCONFIG=build-cube/sdkconfig -DSDKCONFIG_DEFAULTS="sdkc
 idf.py -B build-headless -DSDKCONFIG=build-headless/sdkconfig -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/esp32s3-headless.defaults" set-target esp32s3 build
 ```
 
-### 3. 烧录预编译 Release 固件（`v0.1.2`，小白推荐免编译）
+### 3. 烧录预编译固件（`v0.1.2`，小白推荐免编译）
+
+#### 方式 A：浏览器网页一键刷机（零命令行 · Chrome / Edge 插线即刷）
+
+用 USB-C 数据线将 ESP32-S3 连上电脑，直接打开官网同源网页刷机工具——无需安装 Python 或 `esptool`：
+
+- **中文版**：**[https://harness.fan/flash/](https://harness.fan/flash/)**
+- **English**：**[https://harness.fan/en/flash/](https://harness.fan/en/flash/)**
+
+选择对应板型（`chd-lcd35`、`cube-1.54tft` 或 `headless`）点击「连接并刷机」即可；默认仅写入 4 个安全分区（`0x0`、`0x8000`、`0xd000`、`0x20000`），完整保留已有 Wi-Fi NVS（`0x9000`）与资源分区（`0x800000`）。
+
+#### 方式 B：离线命令行烧录（`esptool.py`）
 
 从 **[Releases (`v0.1.2`)](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.1.2)** 下载对应板型预编译压缩包并解压（可顺手核对 `SHA256SUMS.txt`）。先在电脑安装 `esptool`（需 Python 3），务必使用 `@flash_args` 烧录以保留已有的 Wi-Fi NVS（`0x9000`）与资源分区（`0x800000`）：
 

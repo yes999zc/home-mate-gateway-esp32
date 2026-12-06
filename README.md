@@ -67,6 +67,7 @@ python3 tests/host/test_resampler.py
 python3 tests/host/test_chd_rotation.py
 python3 tests/host/test_server_link_ui.py
 python3 tests/host/test_display_image_decoder.py
+python3 tests/host/test_web_flasher_bundle.py
 python3 tools/privacy_scan.py
 ```
 
@@ -83,7 +84,18 @@ idf.py -B build-cube -DSDKCONFIG=build-cube/sdkconfig -DSDKCONFIG_DEFAULTS="sdkc
 idf.py -B build-headless -DSDKCONFIG=build-headless/sdkconfig -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/esp32s3-headless.defaults" set-target esp32s3 build
 ```
 
-### 3. Flash Prebuilt Release Firmware (`v0.1.2`, Recommended — Zero Compile)
+### 3. Flash Prebuilt Firmware (`v0.1.2`, Recommended — Zero Compile)
+
+#### Option A: One-Click Browser Web Flasher (Zero CLI, Chrome / Edge)
+
+Plug your ESP32-S3 board into USB-C and open the official same-origin WebSerial flasher — no Python, no `esptool`, no command line required:
+
+- **English**: **[https://harness.fan/en/flash/](https://harness.fan/en/flash/)**
+- **简体中文**: **[https://harness.fan/flash/](https://harness.fan/flash/)**
+
+Select your board (`chd-lcd35`, `cube-1.54tft`, or `headless`) and click **Connect & Flash**. It writes only the 4 safe boot/app partitions (`0x0`, `0x8000`, `0xd000`, `0x20000`) and preserves existing Wi-Fi NVS (`0x9000`) and `assets` (`0x800000`).
+
+#### Option B: Offline CLI Flash (`esptool.py`)
 
 Download and extract the matching board archive + `SHA256SUMS.txt` from **[Releases (`v0.1.2`)](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.1.2)**. Always use `@flash_args` so your Wi-Fi NVS (`0x9000`) and optional `assets` partition (`0x800000`) stay preserved:
 
