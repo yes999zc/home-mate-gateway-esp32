@@ -7,7 +7,7 @@
 
 [简体中文](README.zh-CN.md) · **English** · [Official Website (harness.fan)](https://harness.fan)
 
-Clean, standalone **ESP-IDF 6.1** device gateway connecting ESP32-S3 voice & smart-display terminals natively to **`hm-core` (`v0.5.1+`)** over **Home Mate Northbound Protocol v2** (TCP `:8932` NDJSON + UDP `:8933` LAN discovery).
+Clean, standalone **ESP-IDF 6.1** device gateway connecting ESP32-S3 voice & smart-display terminals natively to **`hm-core` (`v0.6.0+`)** over **Home Mate Northbound Protocol v2** (TCP `:8932` NDJSON + UDP `:8933` LAN discovery).
 
 Built from scratch with minimal official ESP-IDF components (zero `xiaozhi-esp32` fork baggage, zero Opus/WebSocket/MQTT/camera bloat).
 
@@ -17,10 +17,10 @@ Built from scratch with minimal official ESP-IDF components (zero `xiaozhi-esp32
 
 | Repository | Latest | Role |
 | :--- | :--- | :--- |
-| **[`yes999zc/home-mate`](https://github.com/yes999zc/home-mate)** | [`v0.5.1`](https://github.com/yes999zc/home-mate/releases/tag/v0.5.1) | Sovereign Edge Brain (`hm-core`) + Vue 3 Web Console (`DisplayImage` push card) + WakeNet9 admission + Master Brain Agent |
-| **[`yes999zc/home-mate-gateway-linux`](https://github.com/yes999zc/home-mate-gateway-linux)** | [`v0.2.1`](https://github.com/yes999zc/home-mate-gateway-linux/releases/tag/v0.2.1) | Unified Rust Linux speaker gateway (Echo Dot 2 & Xiaomi LX06 256 MB / 128 MB, music-wake fixes & STFT-ERB RES) |
+| **[`yes999zc/home-mate`](https://github.com/yes999zc/home-mate)** | [`v0.6.0`](https://github.com/yes999zc/home-mate/releases/tag/v0.6.0) | Sovereign Edge Brain (`hm-core`) + Vue 3 Web Console (`DisplayImage` push card) + WakeNet9 admission + Master Brain Agent |
+| **[`yes999zc/home-mate-gateway-linux`](https://github.com/yes999zc/home-mate-gateway-linux)** | [`v0.3.0`](https://github.com/yes999zc/home-mate-gateway-linux/releases/tag/v0.3.0) | Unified Rust Linux speaker gateway (Echo Dot 2 & Xiaomi LX06 256 MB / 128 MB, music-wake fixes & STFT-ERB RES) |
 | **`yes999zc/home-mate-gateway-esp32`** *(this repo)* | [`v0.1.1`](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.1.1) | Clean ESP-IDF 6.1 multi-board ESP32-S3 gateway (CHD 3.5" paper-and-ink Full-Duplex S2S + `DisplayImage`, CubeBox 1.54", Headless) |
-| **[`yes999zc/home-mate-gateway-android`](https://github.com/yes999zc/home-mate-gateway-android)** | [`v2.5.0`](https://github.com/yes999zc/home-mate-gateway-android/releases/tag/v2.5.0) | Universal adaptive Android APK for smart displays, 86 panels, tablets & phones (with **Xiao Rui Desktop Pet**) |
+| **[`yes999zc/home-mate-gateway-android`](https://github.com/yes999zc/home-mate-gateway-android)** | [`v2.6.0`](https://github.com/yes999zc/home-mate-gateway-android/releases/tag/v2.6.0) | Universal adaptive Android APK for smart displays, 86 panels, tablets & phones (with **Xiao Rui Desktop Pet**) |
 
 ---
 
@@ -38,7 +38,7 @@ One repository, one protocol & audio state machine, selected via `-DSDKCONFIG_DE
 
 ## Key Capabilities
 
-- **Native `hm-core v0.5.1+` Integration**: UDP `:8933` LAN auto-discovery (source-IP pinned, private-LAN validated), TCP `:8932` NDJSON (`TCP_NODELAY`, 32 KiB steady PSRAM RX buffer dynamically expanding to 768 KiB for `DisplayImage` and shrinking back, 45 s `echo_health` keepalive), and native WakeNet9 keyword admission with ASR slicing.
+- **Native `hm-core v0.6.0+` Integration**: UDP `:8933` LAN auto-discovery (source-IP pinned, private-LAN validated), TCP `:8932` NDJSON (`TCP_NODELAY`, 32 KiB steady PSRAM RX buffer dynamically expanding to 768 KiB for `DisplayImage` and shrinking back, 45 s `echo_health` keepalive), and native WakeNet9 keyword admission with ASR slicing.
 - **Fixed-Clock Full-Duplex Audio & Resampling**: CHD I2S0 stays fixed at 24 kHz full-duplex (zero runtime clock reconfig, volume capped ≤ 65 to prevent PA clipping); `PlaybackResampler` resamples incoming `16 / 22.05 / 24 / 44.1 / 48 kHz` audio smoothly to `24 kHz`.
 - **Full-Duplex S2S Realtime Voice (`DuplexEchoGate`)**: Boots in everyday `half` duplex (never self-interrupts on non-keyword speech). Upon `ModeSet("full")`, replies `ModeReport` within 3 s and runs hardware-referenced ESP-SR AFE + pure C++ `DuplexEchoGate` (onset guard, AEC health fail-closed, optional 2-block/160 ms double-talk confirm + 160 ms local pre-roll).
 - **Screen-Cast Preview (`DisplayImage` / `DismissImage`)**: Capability-gated `"display_image"` frame for PNG and Baseline JPEG (`SOF0`) (`24 B..512 KiB`, `<= 480×320`, rejects Progressive `SOF2` and decompression bombs) with tap-to-dismiss, one-shot `duration_ms` auto-dismiss, and immediate PSRAM release.
@@ -94,8 +94,8 @@ python3 assets/build_assets.py -o assets.bin \
 ## Copy-Paste AI Coding Agent Quickstart
 
 ```text
-Help me flash and pair my ESP32-S3 device (CHD 3.5" / Xingzhi Cube 1.54" / Headless) from https://github.com/yes999zc/home-mate-gateway-esp32 (`v0.1.1`) to my Home Mate Core `v0.5.1` at <CORE_IP>:
-1. Verify `http://<CORE_IP>:8930/api/v0/status` reports `hm-core v0.5.1+` with `HM_GATEWAY_ALLOW_LAN=1` (`:8932` & UDP `:8933`).
+Help me flash and pair my ESP32-S3 device (CHD 3.5" / Xingzhi Cube 1.54" / Headless) from https://github.com/yes999zc/home-mate-gateway-esp32 (`v0.1.1`) to my Home Mate Core `v0.6.0` at <CORE_IP>:
+1. Verify `http://<CORE_IP>:8930/api/v0/status` reports `hm-core v0.6.0+` with `HM_GATEWAY_ALLOW_LAN=1` (`:8932` & UDP `:8933`).
 2. Download the matching board firmware bundle from Release `v0.1.1` (verify `SHA256SUMS.txt`) or build with ESP-IDF 6.1 and run the pure C++ host tests (`python3 tests/host/test_*.py` + `python3 tools/privacy_scan.py`).
 3. Flash with `esptool.py --chip esp32s3 -p <PORT> write_flash @flash_args` (never erasing `0x9000` NVS or `0x800000` assets), confirm Wi-Fi & TCP `:8932` reconnect, verify CHD 3.5" volume <= 65, and test `DisplayImage` push from the Web Console.
 ```

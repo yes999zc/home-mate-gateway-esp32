@@ -2,7 +2,7 @@
 
 Home Mate ESP32 Device Gateway (`yes999zc/home-mate-gateway-esp32`)  
 Copyright (C) 2026 Bakey Zhang (@yes999zc)  
-Official Website: https://mymate.homes
+Official Website: https://harness.fan
 
 ## 1. Open-Source License (`AGPL-3.0-only`)
 
@@ -14,7 +14,7 @@ The Home Mate Northbound v2 Device Gateway wire protocol codec and contract defi
 
 ## 3. Commercial OEM & Closed-Source Licensing
 
-For commercial hardware pre-installation, OEM distribution, or proprietary closed-source derivatives without AGPL-3.0 source-disclosure obligations, please contact the copyright holder via https://mymate.homes.
+For commercial hardware pre-installation, OEM distribution, or proprietary closed-source derivatives without AGPL-3.0 source-disclosure obligations, please contact the copyright holder via https://harness.fan.
 
 ## 4. Third-Party Notices
 
