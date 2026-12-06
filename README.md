@@ -67,6 +67,7 @@ python3 tests/host/test_resampler.py
 python3 tests/host/test_chd_rotation.py
 python3 tests/host/test_server_link_ui.py
 python3 tests/host/test_display_image_decoder.py
+python3 tests/host/test_provisioning_parse.py
 python3 tests/host/test_web_flasher_bundle.py
 python3 tools/privacy_scan.py
 ```

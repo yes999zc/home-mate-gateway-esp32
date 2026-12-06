@@ -27,7 +27,7 @@ jobs:
             max_bytes: 1677721
             headless: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build ${{ matrix.board.name }}
         shell: bash
         run: |
