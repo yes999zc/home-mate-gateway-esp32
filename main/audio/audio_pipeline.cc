@@ -384,6 +384,7 @@ void AudioPipeline::RunFetchLoop() {
     bool block_vad = false;
     double acc_raw_energy = 0.0;
     double acc_ref_energy = 0.0;
+    float noise_floor_dbfs = -60.0f;
 
     while (running_.load(std::memory_order_acquire)) {
         // Apply deferred DuplexEchoGate reset immediately (even while idle/muted in half-duplex)
@@ -399,9 +400,19 @@ void AudioPipeline::RunFetchLoop() {
             continue;
         }
 
+        // Track slow ambient noise floor only when idle and non-speech so wake SNR is accurate.
+        if (!frame.vad_speech && !frame.wakeup_detected &&
+            !playing_live_.load(std::memory_order_acquire) &&
+            std::isfinite(frame.cleaned_dbfs) && frame.cleaned_dbfs > -100.0f &&
+            frame.cleaned_dbfs < -25.0f) {
+            noise_floor_dbfs = std::clamp(
+                noise_floor_dbfs * 0.95f + frame.cleaned_dbfs * 0.05f, -85.0f, -30.0f);
+        }
+
         // WakeNet9 detection (already gated off when muted or full-duplex S2S).
         if (frame.wakeup_detected && callbacks_.on_wake_detected) {
-            callbacks_.on_wake_detected(frame.cleaned_dbfs);
+            const float snr_db = std::clamp(frame.cleaned_dbfs - noise_floor_dbfs, 0.0f, 60.0f);
+            callbacks_.on_wake_detected(frame.cleaned_dbfs, frame.pipeline_lag_ms, snr_db);
         }
 
         // Strict Half-Duplex Invariant:

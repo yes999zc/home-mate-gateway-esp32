@@ -33,7 +33,7 @@ public:
         std::function<void(const int16_t* pcm, size_t samples, bool vad_speech,
                            std::optional<bool> echo_gated)>
             on_audio_chunk;
-        std::function<void(float rms_dbfs)> on_wake_detected;
+        std::function<void(float rms_dbfs, uint64_t lag_ms, float snr_db)> on_wake_detected;
         std::function<void(const std::string& task_id, const std::string& stage)> on_play_receipt;
         std::function<void(const std::string& task_id, uint64_t played_ms)> on_play_finished;
         std::function<void(const std::string& task_id, uint64_t played_ms)> on_stop_receipt;

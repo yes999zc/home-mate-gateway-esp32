@@ -19,6 +19,7 @@
 #include "board/assets_partition.h"
 #include "board/board.h"
 #include "net/wifi_provisioning.h"
+#include "protocol/clock_sync.h"
 #include "protocol/discovery.h"
 #include "protocol/northbound_client.h"
 #include "protocol/northbound_frames.h"
@@ -31,17 +32,7 @@ using hm::UiLogLevel;
 using hm::UiLogSource;
 
 constexpr const char* kTag = "HM_MAIN";
-
-uint64_t NowEpochMs() {
-    struct timeval tv = {};
-    gettimeofday(&tv, nullptr);
-    const uint64_t epoch_ms = static_cast<uint64_t>(tv.tv_sec) * 1000ULL +
-                              static_cast<uint64_t>(tv.tv_usec / 1000ULL);
-    if (epoch_ms > 1700000000000ULL) {
-        return epoch_ms;
-    }
-    return static_cast<uint64_t>(esp_timer_get_time() / 1000ULL);
-}
+constexpr const char* kEsp32ProfileVersion = "esp32s3-afe-v1";
 
 class GatewayApp {
 public:
@@ -102,8 +93,8 @@ public:
                 vad_speech, echo_gated);
             client_.EnqueueAudioLine(std::move(line));
         };
-        acb.on_wake_detected = [this](float rms_dbfs) {
-            HandleWakeDetected(rms_dbfs);
+        acb.on_wake_detected = [this](float rms_dbfs, uint64_t lag_ms, float snr_db) {
+            HandleWakeDetected(rms_dbfs, lag_ms, snr_db);
         };
         acb.on_play_receipt = [this](const std::string& tid, const std::string& stage) {
             if (!client_.IsConnected()) return;
@@ -299,7 +290,11 @@ private:
         }
     }
 
-    void HandleWakeDetected(float rms_dbfs) {
+    uint64_t NowEpochMs() const {
+        return clock_sync_.NowEpochMs(esp_timer_get_time() / 1000);
+    }
+
+    void HandleWakeDetected(float rms_dbfs, uint64_t lag_ms, float snr_db) {
         if (!client_.IsConnected()) return;
         wake_detections_.fetch_add(1, std::memory_order_relaxed);
         UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kWake, "WAKE",
@@ -313,7 +308,7 @@ private:
         } else {
             client_.EnqueueControlLine(hm::EncodeKeywordFrame(
                 device_id_, NowEpochMs(), client_.NextSeq(), settings_.wake_keyword, false,
-                rms_dbfs));
+                rms_dbfs, lag_ms, snr_db, std::string("wake")));
         }
     }
 
@@ -477,12 +472,14 @@ private:
                 break;
 
             case hm::CoreFrameType::kTimeSet: {
-                if (f.ts_ms > 0) {
+                const uint64_t adjusted_ms = clock_sync_.ApplyTimeSet(
+                    f.ts_ms, esp_timer_get_time() / 1000, client_.LastHandshakeRttMs());
+                if (adjusted_ms > 0) {
                     struct timeval tv = {};
-                    tv.tv_sec = static_cast<time_t>(f.ts_ms / 1000ULL);
-                    tv.tv_usec = static_cast<suseconds_t>((f.ts_ms % 1000ULL) * 1000ULL);
+                    tv.tv_sec = static_cast<time_t>(adjusted_ms / 1000ULL);
+                    tv.tv_usec = static_cast<suseconds_t>((adjusted_ms % 1000ULL) * 1000ULL);
                     settimeofday(&tv, nullptr);
-                    if (disp) disp->SetTimeMs(f.ts_ms);
+                    if (disp) disp->SetTimeMs(adjusted_ms);
                 }
                 break;
             }
@@ -587,7 +584,7 @@ private:
                 const std::optional<uint32_t> aec_tail =
                     board_->SupportsFullDuplex() ? std::optional<uint32_t>(120) : std::nullopt;
                 client_.Configure(BuildDescriptor(), aec_tail, settings_.auth_token,
-                                  std::move(cbs));
+                                  std::move(cbs), kEsp32ProfileVersion);
                 const bool ok = client_.ConnectAndRun(target.host_ip, target.gateway_port);
                 if (ok) {
                     any_connected = true;
@@ -607,6 +604,7 @@ private:
     std::unique_ptr<hm::AudioPipeline> audio_;
     hm::WifiProvisioning wifi_;
     hm::NorthboundClient client_;
+    hm::WallClockSync clock_sync_;
     hm::GatewaySettings settings_;
     std::string device_id_;
     QueueHandle_t action_queue_ = nullptr;

@@ -154,7 +154,8 @@ bool ParseWavPcm16(const uint8_t* bytes, size_t len, bool require_wav, ParsedWav
 
 std::string EncodeHelloFrame(const HelloDeviceDescriptor& dev,
                              std::optional<uint32_t> aec_tail_ms = std::nullopt,
-                             const std::string& auth_token = "");
+                             const std::string& auth_token = "",
+                             const std::string& profile_version = "");
 
 std::string EncodeDeviceStatusFrame(const std::string& device,
                                     bool online,
@@ -204,7 +205,10 @@ std::string EncodeKeywordFrame(const std::string& device,
                                uint64_t seq,
                                const std::string& keyword,
                                bool self_heard = false,
-                               std::optional<float> rms_dbfs = std::nullopt);
+                               std::optional<float> rms_dbfs = std::nullopt,
+                               std::optional<uint64_t> lag_ms = std::nullopt,
+                               std::optional<float> snr_db = std::nullopt,
+                               const std::optional<std::string>& word_class = std::nullopt);
 
 std::string EncodeButtonFrame(const std::string& device,
                               uint64_t ts_ms,

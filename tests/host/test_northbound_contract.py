@@ -22,6 +22,7 @@ HARNESS_CPP = r"""
 #include <string>
 #include <vector>
 
+#include "protocol/clock_sync.h"
 #include "protocol/discovery.h"
 #include "protocol/image_validator.h"
 #include "protocol/northbound_frames.h"
@@ -37,22 +38,32 @@ static void CheckBoolEq(const cJSON* obj, const char* key, bool expected) {
 }
 
 int main() {
-    // 1. Hello frame
+    // 1. Hello frame (with profile_version and gateway_vad capability)
     hm::HelloDeviceDescriptor dev;
     dev.stable_id = "esp32s3-aabbcc";
     dev.model = "chd-esp32s3-box-lcd35";
     dev.firmware = "0.1.0";
-    dev.capabilities = {"audio_in", "audio_out", "play_stream", "remote_mute", "display_image"};
+    dev.capabilities = {"audio_in", "audio_out", "play_stream", "remote_mute", "display_image",
+                        "gateway_vad"};
     dev.audio_profile = "esp32s3-box-24k";
-    std::string hello = hm::EncodeHelloFrame(dev, 120, "tok123");
+    std::string hello = hm::EncodeHelloFrame(dev, 120, "tok123", "esp32s3-afe-v1");
     cJSON* root = cJSON_Parse(hello.c_str());
     assert(root != nullptr);
     CheckFieldEq(root, "type", "hello");
     assert(cJSON_GetObjectItemCaseSensitive(root, "protocol")->valueint == 2);
     assert(cJSON_GetObjectItemCaseSensitive(root, "min_protocol")->valueint == 2);
     CheckFieldEq(root, "gateway", "home-mate-gateway-esp32");
+    CheckFieldEq(root, "profile_version", "esp32s3-afe-v1");
     CheckFieldEq(root, "auth_token", "tok123");
     assert(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(root, "devices")) == 1);
+    const cJSON* dev0 = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(root, "devices"), 0);
+    const cJSON* caps = cJSON_GetObjectItemCaseSensitive(dev0, "capabilities");
+    bool has_gw_vad = false;
+    for (int i = 0; i < cJSON_GetArraySize(caps); ++i) {
+        const cJSON* c = cJSON_GetArrayItem(caps, i);
+        if (cJSON_IsString(c) && std::strcmp(c->valuestring, "gateway_vad") == 0) has_gw_vad = true;
+    }
+    assert(has_gw_vad);
     cJSON_Delete(root);
 
     // 2. AudioChunk with vad_speech & echo_gated
@@ -93,12 +104,37 @@ int main() {
     CheckFieldEq(root, "keyword", "退下吧");
     cJSON_Delete(root);
 
-    std::string kw = hm::EncodeKeywordFrame("esp32s3-aabbcc", 2001, 7, "你好小智", false, -18.5f);
+    std::string kw = hm::EncodeKeywordFrame("esp32s3-aabbcc", 2001, 7, "你好小智", false, -18.5f,
+                                            64ULL, 24.5f, std::string("wake"));
     root = cJSON_Parse(kw.c_str());
     CheckFieldEq(root, "type", "keyword");
     CheckFieldEq(root, "keyword", "你好小智");
     CheckBoolEq(root, "self_heard", false);
+    assert(cJSON_GetObjectItemCaseSensitive(root, "lag_ms")->valueint == 64);
+    assert(cJSON_GetObjectItemCaseSensitive(root, "snr_db")->valuedouble > 24.0);
+    CheckFieldEq(root, "class", "wake");
     cJSON_Delete(root);
+
+    // 4b. WallClockSync: unsynced returns 0 (never 1970 uptime), RTT/2 compensated monotonic clock
+    {
+        hm::WallClockSync clk;
+        assert(!clk.IsSynced());
+        assert(clk.NowEpochMs(123456) == 0);
+        // Invalid pre-2023 epoch must not mark clock synced.
+        assert(clk.ApplyTimeSet(5000ULL, 123456, 20) == 0);
+        assert(!clk.IsSynced());
+        assert(clk.NowEpochMs(200000) == 0);
+        // Valid time_set with 40 ms RTT adds +20 ms half-RTT compensation.
+        const uint64_t adj = clk.ApplyTimeSet(1796500000000ULL, 200000, 40);
+        assert(adj == 1796500000020ULL);
+        assert(clk.IsSynced());
+        assert(clk.NowEpochMs(200000) == 1796500000020ULL);
+        assert(clk.NowEpochMs(201500) == 1796500001520ULL);
+        // RTT compensation is clamped at kMaxCompensatedRttMs (2000 ms -> +1000 ms max).
+        assert(clk.ApplyTimeSet(1796500010000ULL, 210000, 99999) == 1796500011000ULL);
+        // Backwards mono_ms never underflows.
+        assert(clk.NowEpochMs(209000) == 1796500011000ULL);
+    }
 
     // 5. ModeReport (full + device AEC vs half + none)
     hm::DuplexState ds{"full", "full", "full", "full"};

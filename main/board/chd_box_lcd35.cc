@@ -74,6 +74,7 @@ public:
             "play_stream",
             "remote_mute",
             "display_image",
+            "gateway_vad",
         };
     }
 

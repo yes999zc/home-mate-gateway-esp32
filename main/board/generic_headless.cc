@@ -103,6 +103,7 @@ public:
             "audio_out",
             "play_stream",
             "remote_mute",
+            "gateway_vad",
         };
     }
 

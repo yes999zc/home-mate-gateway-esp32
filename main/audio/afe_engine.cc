@@ -180,9 +180,11 @@ bool AfeEngine::Fetch(AfeFetchFrame* out, uint32_t timeout_ms) {
     out->cleaned_pcm = res->data;
     out->sample_count = static_cast<size_t>(res->data_size) / sizeof(int16_t);
     PreAfeEnergy aligned{};
+    size_t buffered_after_pop = 0;
     {
         std::lock_guard<std::mutex> lock(energy_mutex_);
         aligned = energy_ring_.PopSamples(out->sample_count);
+        buffered_after_pop = energy_ring_.buffered_samples();
     }
 
     out->vad_speech = (res->vad_state == VAD_SPEECH);
@@ -193,6 +195,9 @@ bool AfeEngine::Fetch(AfeFetchFrame* out, uint32_t timeout_ms) {
     out->raw_mic_dbfs = MeanSquareToDbfs(aligned.raw_mic_ms);
     out->ref_dbfs = MeanSquareToDbfs(aligned.ref_ms);
     out->cleaned_dbfs = DuplexEchoGate::ComputeRmsDbfs(out->cleaned_pcm, out->sample_count);
+    const uint64_t lag_samples =
+        static_cast<uint64_t>(buffered_after_pop) + static_cast<uint64_t>(out->sample_count);
+    out->pipeline_lag_ms = std::min<uint64_t>(600ULL, (lag_samples * 1000ULL) / 16000ULL);
     return true;
 }
 
