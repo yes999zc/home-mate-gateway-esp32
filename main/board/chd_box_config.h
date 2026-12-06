@@ -5,6 +5,7 @@
 #define HM_BOARD_CHD_BOX_CONFIG_H_
 
 #include <driver/gpio.h>
+#include <hal/ledc_types.h>
 
 namespace hm::chd_pins {
 
@@ -32,6 +33,28 @@ static constexpr gpio_num_t kLcdBacklight = GPIO_NUM_47;
 
 static constexpr int kLcdWidth = 480;
 static constexpr int kLcdHeight = 320;
+
+// DVP Camera pins (SCCB reuses shared I2C1: SDA=GPIO8, SCL=GPIO18;
+// XCLK uses LEDC_TIMER_2 / LEDC_CHANNEL_1, isolated from LCD backlight LEDC_TIMER_0 / CH0;
+// GPIO1 ADC1_CH0 battery sense and GPIO43/44 UART0 remain untouched).
+static constexpr gpio_num_t kCamPwdn = GPIO_NUM_NC;
+static constexpr gpio_num_t kCamReset = GPIO_NUM_NC;
+static constexpr gpio_num_t kCamXclk = GPIO_NUM_39;
+static constexpr gpio_num_t kCamPclk = GPIO_NUM_14;
+static constexpr gpio_num_t kCamVsync = GPIO_NUM_42;
+static constexpr gpio_num_t kCamHref = GPIO_NUM_41;
+static constexpr gpio_num_t kCamD0 = GPIO_NUM_12;
+static constexpr gpio_num_t kCamD1 = GPIO_NUM_10;
+static constexpr gpio_num_t kCamD2 = GPIO_NUM_9;
+static constexpr gpio_num_t kCamD3 = GPIO_NUM_11;
+static constexpr gpio_num_t kCamD4 = GPIO_NUM_13;
+static constexpr gpio_num_t kCamD5 = GPIO_NUM_21;
+static constexpr gpio_num_t kCamD6 = GPIO_NUM_38;
+static constexpr gpio_num_t kCamD7 = GPIO_NUM_40;
+static constexpr int kCamXclkFreqHz = 16000000;
+static constexpr ledc_timer_t kCamLedcTimer = LEDC_TIMER_2;
+static constexpr ledc_channel_t kCamLedcChannel = LEDC_CHANNEL_1;
+static constexpr int kCamI2cPort = 1;
 
 }  // namespace hm::chd_pins
 

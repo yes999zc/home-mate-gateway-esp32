@@ -37,6 +37,11 @@ if(CONFIG_HM_BOARD_CHD_BOX_LCD35)
     list(APPEND MAIN_SRCS
         "board/box_audio_codec.cc"
         "board/chd_box_lcd35.cc"
+        "board/chd_camera.cc"
+    )
+    list(APPEND MAIN_REQUIRES
+        esp32-camera
+        esp_driver_ledc
     )
 elseif(CONFIG_HM_BOARD_XINGZHI_CUBE_154)
     list(APPEND MAIN_SRCS

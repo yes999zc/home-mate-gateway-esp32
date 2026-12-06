@@ -26,6 +26,8 @@ struct JpegMemCtx {
     size_t len = 0;
     size_t pos = 0;
     uint16_t* dst_rgb565 = nullptr;
+    uint32_t src_w = 0;
+    uint32_t src_h = 0;
     uint32_t dst_w = 0;
     uint32_t dst_h = 0;
 };
@@ -49,14 +51,27 @@ int JpegRgb565Output(JDEC* jd, void* bitmap, JRECT* rect) {
     if (ctx == nullptr || ctx->dst_rgb565 == nullptr || bitmap == nullptr || rect == nullptr) {
         return 0;
     }
-    BlitTjpgdBgr888RectToRgb565(static_cast<const uint8_t*>(bitmap), rect->left, rect->top,
-                                rect->right, rect->bottom, ctx->dst_rgb565, ctx->dst_w,
-                                ctx->dst_h);
+    BlitTjpgdBgr888RectScaledToRgb565(static_cast<const uint8_t*>(bitmap), rect->left, rect->top,
+                                      rect->right, rect->bottom, ctx->src_w, ctx->src_h,
+                                      ctx->dst_rgb565, ctx->dst_w, ctx->dst_h);
     return 1;
 }
 
 uint8_t* AllocPsramRgb565(uint32_t w, uint32_t h, uint32_t* out_bytes) {
     const uint32_t bytes = w * h * 2U;
+    uint8_t* buf = static_cast<uint8_t*>(
+        heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (buf == nullptr) {
+        return nullptr;
+    }
+    if (out_bytes != nullptr) {
+        *out_bytes = bytes;
+    }
+    return buf;
+}
+
+uint8_t* AllocPsramRgb565A8(uint32_t w, uint32_t h, uint32_t* out_bytes) {
+    const uint32_t bytes = w * h * 3U;
     uint8_t* buf = static_cast<uint8_t*>(
         heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (buf == nullptr) {
@@ -109,7 +124,53 @@ bool DecodePngToRgb565(const uint8_t* data, size_t len, const ValidatedImage& me
     return true;
 }
 
+bool DecodePngToRgb565A8(const uint8_t* data, size_t len, uint32_t max_w, uint32_t max_h,
+                         DecodedRgb565A8Image* out, std::string* err_out) {
+    const ValidatedImage meta = ValidateDisplayImage(data, len, max_w, max_h);
+    if (!meta.ok || meta.format != ImageFormat::kPng) {
+        if (err_out) *err_out = meta.error ? meta.error : "invalid PNG";
+        return false;
+    }
+
+    lv_draw_buf_t* decoded = nullptr;
+    unsigned w = 0;
+    unsigned h = 0;
+    const unsigned rc =
+        lodepng_decode32(reinterpret_cast<unsigned char**>(&decoded), &w, &h, data, len);
+    if (rc != 0 || decoded == nullptr || decoded->data == nullptr) {
+        if (decoded != nullptr) {
+            lv_draw_buf_destroy(decoded);
+        }
+        if (err_out) *err_out = "lodepng decode failed";
+        return false;
+    }
+    if (w == 0 || h == 0 || w > max_w || h > max_h || w != meta.width || h != meta.height) {
+        lv_draw_buf_destroy(decoded);
+        if (err_out) *err_out = "decoded PNG dimensions mismatch";
+        return false;
+    }
+
+    uint32_t byte_size = 0;
+    uint8_t* rgb565a8_raw = AllocPsramRgb565A8(w, h, &byte_size);
+    if (rgb565a8_raw == nullptr) {
+        lv_draw_buf_destroy(decoded);
+        if (err_out) *err_out = "PSRAM alloc failed for decoded PNG A8";
+        return false;
+    }
+
+    ConvertRgba8888ToRgb565A8(decoded->data, w, h, w * 4U, rgb565a8_raw);
+    lv_draw_buf_destroy(decoded);
+
+    out->rgb565a8_buf = rgb565a8_raw;
+    out->width = w;
+    out->height = h;
+    out->stride = w * 2U;
+    out->byte_size = byte_size;
+    return true;
+}
+
 bool DecodeJpegToRgb565(const uint8_t* data, size_t len, const ValidatedImage& meta,
+                        uint32_t max_w, uint32_t max_h, uint32_t fit_out_w, uint32_t fit_out_h,
                         DecodedRgb565Image* out, const char** err_out) {
     uint8_t* workbuf = static_cast<uint8_t*>(
         heap_caps_malloc(kTjpgdWorkbufSize, MALLOC_CAP_8BIT));
@@ -131,15 +192,24 @@ bool DecodeJpegToRgb565(const uint8_t* data, size_t len, const ValidatedImage& m
         return false;
     }
     if (jd.width == 0 || jd.height == 0 ||
-        jd.width > kDisplayImageMaxWidth || jd.height > kDisplayImageMaxHeight ||
+        jd.width > max_w || jd.height > max_h ||
         jd.width != meta.width || jd.height != meta.height) {
         heap_caps_free(workbuf);
         if (err_out) *err_out = "decoded JPEG dimensions mismatch";
         return false;
     }
 
+    uint32_t out_w = 0;
+    uint32_t out_h = 0;
+    ComputeContainTargetSize(jd.width, jd.height, fit_out_w, fit_out_h, &out_w, &out_h);
+    if (out_w == 0 || out_h == 0) {
+        heap_caps_free(workbuf);
+        if (err_out) *err_out = "invalid JPEG target dimensions";
+        return false;
+    }
+
     uint32_t byte_size = 0;
-    uint8_t* rgb565_raw = AllocPsramRgb565(jd.width, jd.height, &byte_size);
+    uint8_t* rgb565_raw = AllocPsramRgb565(out_w, out_h, &byte_size);
     if (rgb565_raw == nullptr) {
         heap_caps_free(workbuf);
         if (err_out) *err_out = "PSRAM alloc failed for decoded JPEG";
@@ -147,8 +217,10 @@ bool DecodeJpegToRgb565(const uint8_t* data, size_t len, const ValidatedImage& m
     }
 
     ctx.dst_rgb565 = reinterpret_cast<uint16_t*>(rgb565_raw);
-    ctx.dst_w = jd.width;
-    ctx.dst_h = jd.height;
+    ctx.src_w = jd.width;
+    ctx.src_h = jd.height;
+    ctx.dst_w = out_w;
+    ctx.dst_h = out_h;
 
     rc = jd_decomp(&jd, JpegRgb565Output, 0);
     heap_caps_free(workbuf);
@@ -159,8 +231,8 @@ bool DecodeJpegToRgb565(const uint8_t* data, size_t len, const ValidatedImage& m
     }
 
     out->rgb565_buf = rgb565_raw;
-    out->width = jd.width;
-    out->height = jd.height;
+    out->width = out_w;
+    out->height = out_h;
     out->byte_size = byte_size;
     return true;
 }
@@ -168,13 +240,15 @@ bool DecodeJpegToRgb565(const uint8_t* data, size_t len, const ValidatedImage& m
 }  // namespace
 
 bool DecodeJpegToRgb565Unlocked(const uint8_t* data, size_t len, const ValidatedImage& meta,
-                                DecodedRgb565Image* out, const char** err_out) {
+                                DecodedRgb565Image* out, const char** err_out,
+                                uint32_t max_w, uint32_t max_h,
+                                uint32_t fit_out_w, uint32_t fit_out_h) {
     if (out == nullptr || data == nullptr || !meta.ok || meta.format != ImageFormat::kJpegBaseline) {
         if (err_out) *err_out = "invalid JPEG decode arguments";
         return false;
     }
     *out = DecodedRgb565Image{};
-    return DecodeJpegToRgb565(data, len, meta, out, err_out);
+    return DecodeJpegToRgb565(data, len, meta, max_w, max_h, fit_out_w, fit_out_h, out, err_out);
 }
 
 bool DecodePngToRgb565Locked(const uint8_t* data, size_t len, const ValidatedImage& meta,
@@ -185,6 +259,16 @@ bool DecodePngToRgb565Locked(const uint8_t* data, size_t len, const ValidatedIma
     }
     *out = DecodedRgb565Image{};
     return DecodePngToRgb565(data, len, meta, out, err_out);
+}
+
+bool DecodePngToRgb565A8Locked(const uint8_t* data, size_t len, DecodedRgb565A8Image* out,
+                               std::string* err_out, uint32_t max_w, uint32_t max_h) {
+    if (out == nullptr || data == nullptr) {
+        if (err_out) *err_out = "invalid PNG A8 decode arguments";
+        return false;
+    }
+    *out = DecodedRgb565A8Image{};
+    return DecodePngToRgb565A8(data, len, max_w, max_h, out, err_out);
 }
 
 bool DecodeDisplayImageToRgb565Locked(const uint8_t* data, size_t len, const ValidatedImage& meta,
@@ -198,7 +282,8 @@ bool DecodeDisplayImageToRgb565Locked(const uint8_t* data, size_t len, const Val
         return DecodePngToRgb565(data, len, meta, out, err_out);
     }
     if (meta.format == ImageFormat::kJpegBaseline) {
-        return DecodeJpegToRgb565(data, len, meta, out, err_out);
+        return DecodeJpegToRgb565(data, len, meta, kDisplayImageMaxWidth, kDisplayImageMaxHeight,
+                                  kDisplayImageMaxWidth, kDisplayImageMaxHeight, out, err_out);
     }
     if (err_out) *err_out = "unsupported format";
     return false;

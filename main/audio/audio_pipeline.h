@@ -5,6 +5,7 @@
 #ifndef HM_AUDIO_AUDIO_PIPELINE_H_
 #define HM_AUDIO_AUDIO_PIPELINE_H_
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <deque>
@@ -38,6 +39,9 @@ public:
         std::function<void(const std::string& task_id, uint64_t played_ms)> on_play_finished;
         std::function<void(const std::string& task_id, uint64_t played_ms)> on_stop_receipt;
         std::function<void(EchoHealthState health, uint64_t degraded_ms)> on_echo_health_changed;
+        std::function<void(const std::array<uint8_t, 8>& bands, uint8_t overall_energy,
+                           bool from_playback)>
+            on_audio_levels;
     };
 
     AudioPipeline(AudioCodec* codec, srmodel_list_t* models, bool confirm_double_talk,
@@ -96,6 +100,9 @@ private:
     void RunPlaybackLoop();
     void UpdateWakeNetGate();
     void EnqueueDecodedPcm(const std::string& task_id, const uint8_t* raw_bytes, size_t byte_len);
+    void MaybeEmitSpectrum(const int16_t* pcm, size_t samples, uint32_t sample_rate_hz,
+                           bool from_playback);
+    void EmitZeroSpectrum(bool from_playback);
 
     AudioCodec* codec_ = nullptr;
     AfeEngine afe_;
@@ -113,6 +120,7 @@ private:
     std::atomic<uint32_t> uplink_chunks_{0};
     std::atomic<uint32_t> playback_chunks_{0};
     std::atomic<uint64_t> play_generation_{0};
+    std::atomic<int64_t> last_spectrum_emit_us_{0};
 
     // Playback stream state protected by play_mutex_
     std::mutex play_mutex_;

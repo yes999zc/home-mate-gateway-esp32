@@ -3,6 +3,7 @@
 // 80 ms AudioChunk framing, resampler, and S2S DuplexEchoGate.
 
 #include "audio/audio_pipeline.h"
+#include "audio/pcm_spectrum.h"
 
 #include <algorithm>
 #include <cmath>
@@ -94,6 +95,35 @@ void AudioPipeline::UpdateWakeNetGate() {
 void AudioPipeline::SetMuted(bool muted) {
     muted_.store(muted, std::memory_order_release);
     UpdateWakeNetGate();
+    if (muted) {
+        EmitZeroSpectrum(false);
+    }
+}
+
+void AudioPipeline::MaybeEmitSpectrum(const int16_t* pcm, size_t samples, uint32_t sample_rate_hz,
+                                      bool from_playback) {
+    if (!callbacks_.on_audio_levels || pcm == nullptr || samples == 0) {
+        return;
+    }
+    const int64_t now_us = esp_timer_get_time();
+    int64_t prev_us = last_spectrum_emit_us_.load(std::memory_order_relaxed);
+    if (now_us - prev_us < 60000LL) {
+        return;
+    }
+    if (!last_spectrum_emit_us_.compare_exchange_strong(prev_us, now_us,
+                                                        std::memory_order_acq_rel)) {
+        return;
+    }
+    const AudioSpectrumFrame spec = ComputePcmSpectrum8(pcm, samples, sample_rate_hz);
+    callbacks_.on_audio_levels(spec.bands, spec.overall_energy, from_playback);
+}
+
+void AudioPipeline::EmitZeroSpectrum(bool from_playback) {
+    last_spectrum_emit_us_.store(0, std::memory_order_release);
+    if (callbacks_.on_audio_levels) {
+        const std::array<uint8_t, 8> zeros{};
+        callbacks_.on_audio_levels(zeros, 0, from_playback);
+    }
 }
 
 void AudioPipeline::SetFullDuplex(bool full_duplex) {
@@ -264,6 +294,7 @@ void AudioPipeline::StopPlay(const std::string& task_id, bool flush) {
     }
     if (matched) {
         playing_live_.store(false, std::memory_order_release);
+        EmitZeroSpectrum(true);
         if (flush && codec_ != nullptr) {
             codec_->FlushOutput();
         }
@@ -284,6 +315,7 @@ void AudioPipeline::ResetOnDisconnect() {
     }
     playing_live_.store(false, std::memory_order_release);
     mic_streaming_.store(false, std::memory_order_release);
+    EmitZeroSpectrum(true);
     SetFullDuplex(false);
     if (codec_ != nullptr) {
         codec_->FlushOutput();
@@ -355,6 +387,9 @@ void AudioPipeline::RunCaptureLoop() {
             auto emit_sample = [&](int16_t s) {
                 fallback_block.push_back(s);
                 if (fallback_block.size() >= kUplinkBlockSamples) {
+                    if (!playing_live_.load(std::memory_order_acquire)) {
+                        MaybeEmitSpectrum(fallback_block.data(), kUplinkBlockSamples, 16000, false);
+                    }
                     if (callbacks_.on_audio_chunk) {
                         callbacks_.on_audio_chunk(fallback_block.data(), kUplinkBlockSamples,
                                                   false, std::nullopt);
@@ -413,6 +448,11 @@ void AudioPipeline::RunFetchLoop() {
         if (frame.wakeup_detected && callbacks_.on_wake_detected) {
             const float snr_db = std::clamp(frame.cleaned_dbfs - noise_floor_dbfs, 0.0f, 60.0f);
             callbacks_.on_wake_detected(frame.cleaned_dbfs, frame.pipeline_lag_ms, snr_db);
+        }
+
+        if (!muted_.load(std::memory_order_acquire) &&
+            !playing_live_.load(std::memory_order_acquire)) {
+            MaybeEmitSpectrum(frame.cleaned_pcm, frame.sample_count, 16000, false);
         }
 
         // Strict Half-Duplex Invariant:
@@ -546,6 +586,7 @@ void AudioPipeline::RunPlaybackLoop() {
             }
             if (should_notify) {
                 playing_live_.store(false, std::memory_order_release);
+                EmitZeroSpectrum(true);
                 if (callbacks_.on_play_finished) {
                     callbacks_.on_play_finished(block.task_id, played_ms);
                 }
@@ -559,6 +600,7 @@ void AudioPipeline::RunPlaybackLoop() {
                    running_.load(std::memory_order_acquire) &&
                    block.generation == play_generation_.load(std::memory_order_acquire)) {
                 const size_t n = std::min(kWriteSliceSamples, block.pcm_24k.size() - offset);
+                MaybeEmitSpectrum(block.pcm_24k.data() + offset, n, 24000, true);
                 const int written =
                     codec_->Write(block.pcm_24k.data() + offset, static_cast<int>(n));
                 if (written <= 0) {

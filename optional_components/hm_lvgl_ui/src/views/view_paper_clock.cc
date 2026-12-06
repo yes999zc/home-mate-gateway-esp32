@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Screen 3: Paper-Ink Minimalist Desk Clock & Focus Screen (0 KB image PSRAM, zero logs).
+// Oversized clock + date/battery/charging + interactive 25-min Pomodoro + lightweight subtitle strip.
+
+#include "phase_b_view.h"
+
+#include <cstdio>
+#include <ctime>
+
+namespace hm {
+
+namespace {
+
+constexpr uint32_t kPaperBg = 0xF2EEE1;
+constexpr uint32_t kPaperCard = 0xFAF7EE;
+constexpr uint32_t kInkDark = 0x202B2D;
+constexpr uint32_t kInkMuted = 0x6B7372;
+constexpr uint32_t kRuleLine = 0xD8D5C6;
+constexpr uint32_t kAccentWarm = 0xB45309;
+constexpr uint32_t kAccentRun = 0x0F766E;
+
+const char* WeekdayZh(int wday) {
+    static const char* const kDays[7] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+    if (wday < 0 || wday > 6) return "";
+    return kDays[wday];
+}
+
+const char* BatterySymbol(uint8_t pct) {
+    if (pct >= 85) return LV_SYMBOL_BATTERY_FULL;
+    if (pct >= 60) return LV_SYMBOL_BATTERY_3;
+    if (pct >= 35) return LV_SYMBOL_BATTERY_2;
+    if (pct >= 15) return LV_SYMBOL_BATTERY_1;
+    return LV_SYMBOL_BATTERY_EMPTY;
+}
+
+class PaperClockView final : public PhaseBView {
+public:
+    void OnShow(lv_obj_t* parent, PhaseBViewHost* host, const PhaseBStateSnapshot& snap) override {
+        host_ = host;
+        root_ = parent;
+        const lv_font_t* font = host_->ActiveFont();
+
+        // Warm paper full-screen sheet
+        sheet_ = lv_obj_create(root_);
+        lv_obj_set_pos(sheet_, 0, 0);
+        lv_obj_set_size(sheet_, LV_HOR_RES, LV_VER_RES);
+        lv_obj_set_style_radius(sheet_, 0, 0);
+        lv_obj_set_style_bg_color(sheet_, lv_color_hex(kPaperBg), 0);
+        lv_obj_set_style_bg_opa(sheet_, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(sheet_, 0, 0);
+        lv_obj_set_style_pad_all(sheet_, 0, 0);
+        lv_obj_remove_flag(sheet_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(sheet_, LV_OBJ_FLAG_CLICKABLE);
+
+        // Top hairline status strip
+        date_label_ = lv_label_create(sheet_);
+        lv_obj_set_pos(date_label_, 20, 12);
+        lv_obj_set_width(date_label_, 240);
+        lv_obj_set_style_text_font(date_label_, font, 0);
+        lv_obj_set_style_text_color(date_label_, lv_color_hex(kInkMuted), 0);
+        lv_label_set_text(date_label_, "纸墨桌钟");
+
+        status_right_label_ = lv_label_create(sheet_);
+        lv_obj_set_pos(status_right_label_, 260, 12);
+        lv_obj_set_width(status_right_label_, 200);
+        lv_obj_set_style_text_align(status_right_label_, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_style_text_font(status_right_label_, font, 0);
+        lv_obj_set_style_text_color(status_right_label_, lv_color_hex(kInkMuted), 0);
+        lv_label_set_text(status_right_label_, "");
+
+        top_rule_ = lv_obj_create(sheet_);
+        lv_obj_set_pos(top_rule_, 20, 42);
+        lv_obj_set_size(top_rule_, 440, 1);
+        lv_obj_set_style_bg_color(top_rule_, lv_color_hex(kRuleLine), 0);
+        lv_obj_set_style_bg_opa(top_rule_, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(top_rule_, 0, 0);
+        lv_obj_remove_flag(top_rule_, LV_OBJ_FLAG_CLICKABLE);
+
+        // Oversized desk clock (HH:MM + :SS)
+        clock_hm_label_ = lv_label_create(sheet_);
+        lv_obj_set_pos(clock_hm_label_, 112, 56);
+        lv_obj_set_width(clock_hm_label_, 210);
+        lv_obj_set_style_text_align(clock_hm_label_, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(clock_hm_label_, &lv_font_montserrat_48, 0);
+        lv_obj_set_style_text_color(clock_hm_label_, lv_color_hex(kInkDark), 0);
+        lv_label_set_text(clock_hm_label_, "--:--");
+
+        clock_sec_label_ = lv_label_create(sheet_);
+        lv_obj_set_pos(clock_sec_label_, 324, 78);
+        lv_obj_set_width(clock_sec_label_, 48);
+        lv_obj_set_style_text_font(clock_sec_label_, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_color(clock_sec_label_, lv_color_hex(kInkMuted), 0);
+        lv_label_set_text(clock_sec_label_, ":00");
+
+        // Interactive 25-minute Pomodoro card
+        pomo_card_ = lv_obj_create(sheet_);
+        lv_obj_set_pos(pomo_card_, 20, 128);
+        lv_obj_set_size(pomo_card_, 440, 102);
+        lv_obj_set_style_radius(pomo_card_, 12, 0);
+        lv_obj_set_style_bg_color(pomo_card_, lv_color_hex(kPaperCard), 0);
+        lv_obj_set_style_bg_opa(pomo_card_, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(pomo_card_, 1, 0);
+        lv_obj_set_style_border_color(pomo_card_, lv_color_hex(kRuleLine), 0);
+        lv_obj_set_style_pad_all(pomo_card_, 0, 0);
+        lv_obj_remove_flag(pomo_card_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(pomo_card_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(pomo_card_, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_add_event_cb(pomo_card_, PomoToggleCb, LV_EVENT_CLICKED, this);
+
+        pomo_tag_label_ = lv_label_create(pomo_card_);
+        lv_obj_set_pos(pomo_tag_label_, 18, 16);
+        lv_obj_set_style_text_font(pomo_tag_label_, font, 0);
+        lv_obj_set_style_text_color(pomo_tag_label_, lv_color_hex(kAccentWarm), 0);
+        lv_label_set_text(pomo_tag_label_, "番茄专注 · 25分钟");
+
+        pomo_hint_label_ = lv_label_create(pomo_card_);
+        lv_obj_set_pos(pomo_hint_label_, 18, 52);
+        lv_obj_set_width(pomo_hint_label_, 170);
+        lv_obj_set_style_text_font(pomo_hint_label_, font, 0);
+        lv_obj_set_style_text_color(pomo_hint_label_, lv_color_hex(kInkMuted), 0);
+        lv_label_set_text(pomo_hint_label_, "点击卡片开始专注");
+
+        pomo_time_label_ = lv_label_create(pomo_card_);
+        lv_obj_set_pos(pomo_time_label_, 208, 30);
+        lv_obj_set_width(pomo_time_label_, 120);
+        lv_obj_set_style_text_align(pomo_time_label_, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(pomo_time_label_, &lv_font_montserrat_28, 0);
+        lv_obj_set_style_text_color(pomo_time_label_, lv_color_hex(kInkDark), 0);
+        lv_label_set_text(pomo_time_label_, "25:00");
+
+        pomo_reset_btn_ = lv_obj_create(pomo_card_);
+        lv_obj_set_pos(pomo_reset_btn_, 344, 29);
+        lv_obj_set_size(pomo_reset_btn_, 78, 44);
+        lv_obj_set_style_radius(pomo_reset_btn_, 10, 0);
+        lv_obj_set_style_bg_color(pomo_reset_btn_, lv_color_hex(kPaperBg), 0);
+        lv_obj_set_style_bg_opa(pomo_reset_btn_, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(pomo_reset_btn_, 1, 0);
+        lv_obj_set_style_border_color(pomo_reset_btn_, lv_color_hex(kInkMuted), 0);
+        lv_obj_set_style_pad_all(pomo_reset_btn_, 0, 0);
+        lv_obj_remove_flag(pomo_reset_btn_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(pomo_reset_btn_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(pomo_reset_btn_, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_add_event_cb(pomo_reset_btn_, PomoResetCb, LV_EVENT_CLICKED, this);
+
+        pomo_reset_label_ = lv_label_create(pomo_reset_btn_);
+        lv_obj_set_style_text_font(pomo_reset_label_, font, 0);
+        lv_obj_set_style_text_color(pomo_reset_label_, lv_color_hex(kInkDark), 0);
+        lv_label_set_text(pomo_reset_label_, "复位");
+        lv_obj_center(pomo_reset_label_);
+
+        // Lightweight bottom voice subtitle strip
+        sub_strip_ = lv_obj_create(sheet_);
+        lv_obj_set_pos(sub_strip_, 20, 246);
+        lv_obj_set_size(sub_strip_, 440, 42);
+        lv_obj_set_style_radius(sub_strip_, 10, 0);
+        lv_obj_set_style_bg_color(sub_strip_, lv_color_hex(kPaperCard), 0);
+        lv_obj_set_style_bg_opa(sub_strip_, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(sub_strip_, 1, 0);
+        lv_obj_set_style_border_color(sub_strip_, lv_color_hex(kRuleLine), 0);
+        lv_obj_set_style_pad_hor(sub_strip_, 12, 0);
+        lv_obj_set_style_pad_ver(sub_strip_, 8, 0);
+        lv_obj_remove_flag(sub_strip_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(sub_strip_, LV_OBJ_FLAG_CLICKABLE);
+
+        sub_label_ = lv_label_create(sub_strip_);
+        lv_obj_set_width(sub_label_, 416);
+        lv_label_set_long_mode(sub_label_, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(sub_label_, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(sub_label_, font, 0);
+        lv_obj_set_style_text_color(sub_label_, lv_color_hex(kInkDark), 0);
+        lv_label_set_text(sub_label_, "轻声呼唤小瑞即可对话");
+
+        UpdateClockAndStatusLocked(snap);
+        UpdatePomodoroLocked();
+        UpdateSubtitleLocked(snap);
+    }
+
+    void OnHide() override {
+        root_ = nullptr;
+        sheet_ = nullptr;
+        date_label_ = nullptr;
+        status_right_label_ = nullptr;
+        top_rule_ = nullptr;
+        clock_hm_label_ = nullptr;
+        clock_sec_label_ = nullptr;
+        pomo_card_ = nullptr;
+        pomo_tag_label_ = nullptr;
+        pomo_hint_label_ = nullptr;
+        pomo_time_label_ = nullptr;
+        pomo_reset_btn_ = nullptr;
+        pomo_reset_label_ = nullptr;
+        sub_strip_ = nullptr;
+        sub_label_ = nullptr;
+    }
+
+    void OnFastTick(const PhaseBStateSnapshot& snap) override {
+        UpdatePomodoroLocked();
+        UpdateSubtitleLocked(snap);
+    }
+
+    void OnSlowTick(const PhaseBStateSnapshot& snap) override {
+        UpdateClockAndStatusLocked(snap);
+    }
+
+    void OnStateChanged(const PhaseBStateSnapshot& snap) override {
+        UpdateClockAndStatusLocked(snap);
+        UpdateSubtitleLocked(snap);
+    }
+
+    void OnFontChanged(const lv_font_t* font) override {
+        if (date_label_) lv_obj_set_style_text_font(date_label_, font, 0);
+        if (status_right_label_) lv_obj_set_style_text_font(status_right_label_, font, 0);
+        if (pomo_tag_label_) lv_obj_set_style_text_font(pomo_tag_label_, font, 0);
+        if (pomo_hint_label_) lv_obj_set_style_text_font(pomo_hint_label_, font, 0);
+        if (pomo_reset_label_) lv_obj_set_style_text_font(pomo_reset_label_, font, 0);
+        if (sub_label_) lv_obj_set_style_text_font(sub_label_, font, 0);
+    }
+
+private:
+    void UpdateClockAndStatusLocked(const PhaseBStateSnapshot& snap) {
+        if (clock_hm_label_ == nullptr || clock_sec_label_ == nullptr) return;
+        const time_t now = std::time(nullptr);
+        struct tm tm_buf = {};
+        localtime_r(&now, &tm_buf);
+        if (tm_buf.tm_year + 1900 >= 2024) {
+            char hm[8], sec[8], dbuf[48];
+            std::strftime(hm, sizeof(hm), "%H:%M", &tm_buf);
+            std::strftime(sec, sizeof(sec), ":%S", &tm_buf);
+            std::snprintf(dbuf, sizeof(dbuf), "%04d-%02d-%02d %s · %s",
+                          tm_buf.tm_year + 1900, tm_buf.tm_mon + 1, tm_buf.tm_mday,
+                          WeekdayZh(tm_buf.tm_wday), ServerLinkText(snap.link_visual));
+            lv_label_set_text(clock_hm_label_, hm);
+            lv_label_set_text(clock_sec_label_, sec);
+            lv_label_set_text(date_label_, dbuf);
+        } else {
+            lv_label_set_text(clock_hm_label_, "--:--");
+            lv_label_set_text(clock_sec_label_, ":--");
+            char dbuf[32];
+            std::snprintf(dbuf, sizeof(dbuf), "纸墨桌钟 · %s", ServerLinkText(snap.link_visual));
+            lv_label_set_text(date_label_, dbuf);
+        }
+
+        char rbuf[48];
+        if (snap.telemetry.has_battery) {
+            std::snprintf(rbuf, sizeof(rbuf), "%s  %s %u%%%s",
+                          snap.muted ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX,
+                          BatterySymbol(snap.telemetry.battery_pct),
+                          static_cast<unsigned>(snap.telemetry.battery_pct),
+                          snap.telemetry.charging ? LV_SYMBOL_CHARGE : "");
+        } else {
+            std::snprintf(rbuf, sizeof(rbuf), "%s",
+                          snap.muted ? (LV_SYMBOL_MUTE " 已静音") : (LV_SYMBOL_VOLUME_MAX " 监听中"));
+        }
+        lv_label_set_text(status_right_label_, rbuf);
+    }
+
+    void UpdatePomodoroLocked() {
+        if (host_ == nullptr || pomo_time_label_ == nullptr || pomo_hint_label_ == nullptr) return;
+        const auto& pomo = host_->Pomodoro();
+        char tb[16];
+        std::snprintf(tb, sizeof(tb), "%02u:%02u",
+                      static_cast<unsigned>(pomo.minutes()),
+                      static_cast<unsigned>(pomo.seconds()));
+        lv_label_set_text(pomo_time_label_, tb);
+
+        const char* hint = "点击卡片开始专注";
+        uint32_t border_col = kRuleLine;
+        uint32_t tag_col = kAccentWarm;
+        switch (pomo.state()) {
+            case PomodoroState::kRunning:
+                hint = "专注中 · 点击暂停";
+                border_col = kAccentRun;
+                tag_col = kAccentRun;
+                break;
+            case PomodoroState::kPaused:
+                hint = "已暂停 · 点击继续";
+                border_col = kAccentWarm;
+                tag_col = kAccentWarm;
+                break;
+            case PomodoroState::kCompleted:
+                hint = "专注完成！点击再来一轮";
+                border_col = kAccentRun;
+                tag_col = kAccentRun;
+                break;
+            case PomodoroState::kIdle:
+            default:
+                break;
+        }
+        lv_label_set_text(pomo_hint_label_, hint);
+        lv_obj_set_style_border_color(pomo_card_, lv_color_hex(border_col), 0);
+        lv_obj_set_style_text_color(pomo_tag_label_, lv_color_hex(tag_col), 0);
+    }
+
+    void UpdateSubtitleLocked(const PhaseBStateSnapshot& snap) {
+        if (sub_label_ == nullptr) return;
+        if (snap.subtitle_active && !snap.subtitle_visible.empty()) {
+            lv_label_set_text(sub_label_, snap.subtitle_visible.c_str());
+        } else if (snap.muted) {
+            lv_label_set_text(sub_label_, "麦克风已静音 · 专注勿扰");
+        } else {
+            lv_label_set_text(sub_label_, "轻声呼唤小瑞即可对话");
+        }
+    }
+
+    static void PomoToggleCb(lv_event_t* e) {
+        auto* self = static_cast<PaperClockView*>(lv_event_get_user_data(e));
+        if (self == nullptr || self->host_ == nullptr) return;
+        if (self->host_->WasSwipe() || self->host_->IsInTouchBootGuard()) return;
+        if (lv_event_get_target(e) == self->pomo_reset_btn_) return;
+        self->host_->NotifyTouchActivity();
+        self->host_->Pomodoro().Toggle(self->host_->CurrentNowMs());
+        self->UpdatePomodoroLocked();
+    }
+
+    static void PomoResetCb(lv_event_t* e) {
+        auto* self = static_cast<PaperClockView*>(lv_event_get_user_data(e));
+        if (self == nullptr || self->host_ == nullptr) return;
+        if (self->host_->WasSwipe() || self->host_->IsInTouchBootGuard()) return;
+        self->host_->NotifyTouchActivity();
+        self->host_->Pomodoro().Reset();
+        self->UpdatePomodoroLocked();
+    }
+
+    PhaseBViewHost* host_ = nullptr;
+    lv_obj_t* root_ = nullptr;
+    lv_obj_t* sheet_ = nullptr;
+    lv_obj_t* date_label_ = nullptr;
+    lv_obj_t* status_right_label_ = nullptr;
+    lv_obj_t* top_rule_ = nullptr;
+    lv_obj_t* clock_hm_label_ = nullptr;
+    lv_obj_t* clock_sec_label_ = nullptr;
+    lv_obj_t* pomo_card_ = nullptr;
+    lv_obj_t* pomo_tag_label_ = nullptr;
+    lv_obj_t* pomo_hint_label_ = nullptr;
+    lv_obj_t* pomo_time_label_ = nullptr;
+    lv_obj_t* pomo_reset_btn_ = nullptr;
+    lv_obj_t* pomo_reset_label_ = nullptr;
+    lv_obj_t* sub_strip_ = nullptr;
+    lv_obj_t* sub_label_ = nullptr;
+};
+
+}  // namespace
+
+std::unique_ptr<PhaseBView> CreatePaperClockView() {
+    return std::make_unique<PaperClockView>();
+}
+
+}  // namespace hm
