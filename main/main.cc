@@ -9,6 +9,7 @@
 #include <cstring>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_ota_ops.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -38,6 +39,32 @@ using hm::UiLogSource;
 
 constexpr const char* kTag = "HM_MAIN";
 constexpr const char* kEsp32ProfileVersion = "esp32s3-afe-v1";
+
+void ConfirmOtaAppValidIfPending() {
+    const esp_partition_t* running = esp_ota_get_running_partition();
+    if (running == nullptr) {
+        ESP_LOGI(kTag, "OTA state check skipped: no running partition descriptor");
+        return;
+    }
+    esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
+    const esp_err_t state_err = esp_ota_get_state_partition(running, &ota_state);
+    if (state_err == ESP_OK && ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
+        const esp_err_t confirm_err = esp_ota_mark_app_valid_cancel_rollback();
+        if (confirm_err == ESP_OK) {
+            ESP_LOGI(kTag, "OTA image confirmed valid on '%s' (rollback cancelled)",
+                     running->label);
+        } else {
+            ESP_LOGW(kTag, "OTA confirm valid failed on '%s': %s", running->label,
+                     esp_err_to_name(confirm_err));
+        }
+    } else if (state_err == ESP_OK) {
+        ESP_LOGI(kTag, "OTA image on '%s' already valid/non-pending (state=%d)",
+                 running->label, static_cast<int>(ota_state));
+    } else {
+        ESP_LOGI(kTag, "Non-OTA/blank otadata boot on '%s' (%s); rollback confirm skipped",
+                 running->label, esp_err_to_name(state_err));
+    }
+}
 
 class GatewayApp {
 public:
@@ -183,6 +210,10 @@ public:
         // Generous 12 KiB stack so eager PNG (lodepng) & Baseline JPEG (tjpgd) decoding
         // inside HandleCoreFrame has ample headroom without risking stack overflow.
         xTaskCreatePinnedToCore(NorthboundTaskEntry, "hm_nb", 12288, this, 4, nullptr, 0);
+
+        // Confirm OTA image validity once core subsystems are up so bootloader rollback
+        // is cancelled after a healthy OTA boot (clean no-op on non-pending/serial boots).
+        ConfirmOtaAppValidIfPending();
 
         // Main loop: process queued button/touch actions immediately (off esp_timer & LVGL)
         // and push 1 Hz telemetry snapshots to DisplayInterface.
@@ -782,6 +813,7 @@ private:
                 cbs.on_disconnected = [this](const std::string& reason) {
                     requested_full_duplex_.store(false, std::memory_order_release);
                     audio_->ResetOnDisconnect();
+                    clock_sync_.Reset();
                     UpdateLinkVisual();
                     UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
                                              "断开: %s", reason.c_str());

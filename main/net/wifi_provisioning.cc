@@ -4,6 +4,7 @@
 #include "net/wifi_provisioning.h"
 
 #include "net/provisioning_parse.h"
+#include "net/wifi_reconnect_backoff.h"
 
 #include <cctype>
 #include <cstdio>
@@ -14,7 +15,9 @@
 #include <esp_mac.h>
 #include <esp_netif.h>
 #include <esp_system.h>
+#include <esp_timer.h>
 #include <esp_wifi.h>
+#include <freertos/FreeRTOS.h>
 #include <nvs.h>
 #include <nvs_flash.h>
 
@@ -23,7 +26,7 @@ namespace hm {
 namespace {
 constexpr const char* kTag = "HM_WIFI";
 constexpr const char* kNvsNs = "hm_gw";
-constexpr int kMaxStaRetries = 8;
+constexpr int kMaxStaRetries = kMaxStaInitialRetries;
 constexpr size_t kMaxPortalBodyBytes = 2048;
 
 std::string ReadNvsString(nvs_handle_t h, const char* key, const char* def = "") {
@@ -63,6 +66,28 @@ constexpr const char* kPortalHtml =
 }  // namespace
 
 WifiProvisioning::~WifiProvisioning() {
+    if (initialized_.exchange(false, std::memory_order_acq_rel)) {
+        if (wifi_event_instance_ != nullptr) {
+            (void)esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                                        wifi_event_instance_);
+            wifi_event_instance_ = nullptr;
+        }
+        if (ip_event_instance_ != nullptr) {
+            (void)esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                                        ip_event_instance_);
+            ip_event_instance_ = nullptr;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(timer_mutex_);
+        if (reconnect_timer_ != nullptr) {
+            (void)esp_timer_stop_blocking(reconnect_timer_, portMAX_DELAY);
+            (void)esp_timer_delete(reconnect_timer_);
+            reconnect_timer_ = nullptr;
+        }
+    }
+    retry_count_.store(0, std::memory_order_release);
+    reconnect_backoff_attempt_.store(0, std::memory_order_release);
     StopPortalHttpServer();
 }
 
@@ -162,6 +187,34 @@ std::string WifiProvisioning::GetConnectedSsid() const {
     return active_cfg_.wifi_ssid;
 }
 
+void WifiProvisioning::ReconnectTimerCb(void* arg) {
+    auto* self = static_cast<WifiProvisioning*>(arg);
+    if (self == nullptr) return;
+    if (self->portal_active_.load(std::memory_order_acquire) ||
+        self->connected_.load(std::memory_order_acquire)) {
+        return;
+    }
+    const esp_err_t err = esp_wifi_connect();
+    if (err != ESP_OK) {
+        ESP_LOGW(kTag, "Scheduled STA reconnect failed: %s", esp_err_to_name(err));
+    }
+}
+
+void WifiProvisioning::ScheduleReconnect(uint32_t delay_ms) {
+    std::lock_guard<std::mutex> lock(timer_mutex_);
+    if (reconnect_timer_ == nullptr || portal_active_.load(std::memory_order_acquire) ||
+        connected_.load(std::memory_order_acquire)) {
+        return;
+    }
+    (void)esp_timer_stop(reconnect_timer_);
+    const uint64_t timeout_us = static_cast<uint64_t>(delay_ms) * 1000ULL;
+    const esp_err_t err = esp_timer_start_once(reconnect_timer_, timeout_us);
+    if (err != ESP_OK) {
+        ESP_LOGW(kTag, "Failed to arm reconnect timer (%lu ms): %s",
+                 static_cast<unsigned long>(delay_ms), esp_err_to_name(err));
+    }
+}
+
 void WifiProvisioning::WifiEventHandler(void* arg, esp_event_base_t base, int32_t id,
                                         void* data) {
     auto* self = static_cast<WifiProvisioning*>(arg);
@@ -175,11 +228,25 @@ void WifiProvisioning::WifiEventHandler(void* arg, esp_event_base_t base, int32_
             self->on_link_changed_(false);
         }
         if (!self->portal_active_.load(std::memory_order_acquire)) {
-            const int n = self->retry_count_.fetch_add(1) + 1;
+            const int n = self->retry_count_.fetch_add(1, std::memory_order_acq_rel) + 1;
             const bool ever = self->ever_connected_.load(std::memory_order_acquire);
-            if (n <= kMaxStaRetries || was || ever) {
-                esp_wifi_connect();
-            } else {
+            const uint32_t attempt =
+                self->reconnect_backoff_attempt_.load(std::memory_order_acquire);
+            const WifiDisconnectDecision decision =
+                PlanWifiDisconnectReconnect(ever, was, n, attempt);
+            if (decision.should_reconnect) {
+                if (ever || was) {
+                    self->reconnect_backoff_attempt_.store(decision.next_backoff_attempt,
+                                                           std::memory_order_release);
+                    ESP_LOGW(kTag, "Wi-Fi disconnected; scheduling reconnect in %lu ms (attempt %lu)",
+                             static_cast<unsigned long>(decision.delay_ms),
+                             static_cast<unsigned long>(attempt + 1U));
+                } else {
+                    ESP_LOGI(kTag, "Initial STA retry %d/%d in %lu ms", n, kMaxStaRetries,
+                             static_cast<unsigned long>(decision.delay_ms));
+                }
+                self->ScheduleReconnect(decision.delay_ms);
+            } else if (decision.request_portal) {
                 ESP_LOGW(kTag, "STA failed after %d retries; scheduling SoftAP setup portal", n);
                 // Defer esp_wifi_stop() / httpd_start() off the default event loop task.
                 self->portal_requested_.store(true, std::memory_order_release);
@@ -187,9 +254,16 @@ void WifiProvisioning::WifiEventHandler(void* arg, esp_event_base_t base, int32_
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         auto* ev = static_cast<ip_event_got_ip_t*>(data);
-        self->retry_count_.store(0);
+        self->retry_count_.store(0, std::memory_order_release);
+        self->reconnect_backoff_attempt_.store(0, std::memory_order_release);
         self->ever_connected_.store(true, std::memory_order_release);
         self->connected_.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(self->timer_mutex_);
+            if (self->reconnect_timer_ != nullptr) {
+                (void)esp_timer_stop(self->reconnect_timer_);
+            }
+        }
         ESP_LOGI(kTag, "Wi-Fi STA connected, IP=" IPSTR, IP2STR(&ev->ip_info.ip));
         if (self->on_link_changed_) {
             self->on_link_changed_(true);
@@ -205,18 +279,31 @@ bool WifiProvisioning::StartStaOrPortal(const GatewaySettings& cfg,
     }
     on_link_changed_ = std::move(on_link_changed);
 
-    if (!initialized_.exchange(true)) {
+    if (!initialized_.exchange(true, std::memory_order_acq_rel)) {
         ESP_ERROR_CHECK(esp_netif_init());
         esp_event_loop_create_default();
         esp_netif_create_default_wifi_sta();
         esp_netif_create_default_wifi_ap();
 
+        {
+            std::lock_guard<std::mutex> lock(timer_mutex_);
+            if (reconnect_timer_ == nullptr) {
+                esp_timer_create_args_t timer_args = {};
+                timer_args.callback = &ReconnectTimerCb;
+                timer_args.arg = this;
+                timer_args.dispatch_method = ESP_TIMER_TASK;
+                timer_args.name = "hm_wifi_reconn";
+                timer_args.skip_unhandled_events = true;
+                ESP_ERROR_CHECK(esp_timer_create(&timer_args, &reconnect_timer_));
+            }
+        }
+
         wifi_init_config_t wcfg = WIFI_INIT_CONFIG_DEFAULT();
         ESP_ERROR_CHECK(esp_wifi_init(&wcfg));
-        ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
-                                                   &WifiEventHandler, this));
-        ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
-                                                   &WifiEventHandler, this));
+        ESP_ERROR_CHECK(esp_event_handler_instance_register(
+            WIFI_EVENT, ESP_EVENT_ANY_ID, &WifiEventHandler, this, &wifi_event_instance_));
+        ESP_ERROR_CHECK(esp_event_handler_instance_register(
+            IP_EVENT, IP_EVENT_STA_GOT_IP, &WifiEventHandler, this, &ip_event_instance_));
     }
 
     GatewaySettings local_cfg;
@@ -254,7 +341,17 @@ bool WifiProvisioning::StartStaOrPortal(const GatewaySettings& cfg,
         return false;
     }
 
-    portal_active_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(timer_mutex_);
+        if (reconnect_timer_ != nullptr) {
+            (void)esp_timer_stop_blocking(reconnect_timer_, portMAX_DELAY);
+        }
+        connected_.store(false, std::memory_order_release);
+        retry_count_.store(0, std::memory_order_release);
+        reconnect_backoff_attempt_.store(0, std::memory_order_release);
+        portal_requested_.store(false, std::memory_order_release);
+        portal_active_.store(false, std::memory_order_release);
+    }
     StopPortalHttpServer();
 
     wifi_config_t sta_cfg = {};
@@ -284,6 +381,15 @@ void WifiProvisioning::PollPendingPortal() {
 void WifiProvisioning::EnterConfigPortal() {
     if (portal_active_.exchange(true, std::memory_order_acq_rel)) {
         return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(timer_mutex_);
+        if (reconnect_timer_ != nullptr) {
+            (void)esp_timer_stop_blocking(reconnect_timer_, portMAX_DELAY);
+        }
+        retry_count_.store(0, std::memory_order_release);
+        reconnect_backoff_attempt_.store(0, std::memory_order_release);
+        portal_requested_.store(false, std::memory_order_release);
     }
     esp_wifi_stop();
     uint8_t mac[6] = {};

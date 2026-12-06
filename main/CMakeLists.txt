@@ -11,6 +11,7 @@ set(MAIN_SRCS
 )
 
 set(MAIN_REQUIRES
+    app_update
     esp_driver_gpio
     esp_driver_i2c
     esp_driver_i2s
