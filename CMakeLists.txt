@@ -38,7 +38,7 @@ else()
     list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/optional_components/hm_lvgl_ui")
 endif()
 
-set(PROJECT_VER "0.1.1")
+set(PROJECT_VER "0.1.2")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 idf_build_set_property(MINIMAL_BUILD ON)
 project(home-mate-gateway-esp32)
