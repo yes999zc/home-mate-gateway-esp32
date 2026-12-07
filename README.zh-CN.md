@@ -1,7 +1,7 @@
 # Home Mate ESP32 设备网关
 
 [![Website](https://img.shields.io/badge/Website-harness.fan-1f6b45?style=flat-square)](https://harness.fan)
-[![Release](https://img.shields.io/badge/Release-v0.2.0-2563EB?style=flat-square)](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.2.0)
+[![Release](https://img.shields.io/badge/Release-v0.2.1-2563EB?style=flat-square)](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.2.1)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL%203.0-blue.svg)](LICENSE)
 [![Protocol: Apache-2.0](https://img.shields.io/badge/Protocol-Apache%202.0-green.svg)](LICENSE-PROTOCOL-APACHE-2.0)
 
@@ -17,10 +17,10 @@
 
 | 仓库 | 最新版本 | 定位 |
 | :--- | :--- | :--- |
-| **[`yes999zc/home-mate`](https://github.com/yes999zc/home-mate)** | [`v0.7.1`](https://github.com/yes999zc/home-mate/releases/tag/v0.7.1) | 边缘核心大脑（`hm-core`）+ Vue 3 控制台（`DisplayImage` 投屏与摄像头视觉 LLM 管线）+ WakeNet9 唤醒接入 + 家庭主脑 Agent |
+| **[`yes999zc/home-mate`](https://github.com/yes999zc/home-mate)** | [`v0.7.2`](https://github.com/yes999zc/home-mate/releases/tag/v0.7.2) | 边缘核心大脑（`hm-core`）+ Vue 3 控制台（`DisplayImage` 投屏与摄像头视觉 LLM 管线）+ WakeNet9 唤醒接入 + 家庭主脑 Agent |
 | **[`yes999zc/home-mate-gateway-linux`](https://github.com/yes999zc/home-mate-gateway-linux)** | [`v0.3.2`](https://github.com/yes999zc/home-mate-gateway-linux/releases/tag/v0.3.2) | 统一 Rust Linux 音箱网关（Echo Dot 2 & 小米 LX06 256 MB / 128 MB，免编译预编译 KWS、2 MiB 日志截断 + STFT-ERB RES） |
-| **`yes999zc/home-mate-gateway-esp32`** *（本仓）* | [`v0.2.0`](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.2.0) | 全新 ESP-IDF 6.1 一仓三板 ESP32-S3 网关（CHD 3.5 寸五屏小瑞 UI + DVP 摄像头 + 实时天气 + 全双工 S2S、CubeBox 1.54 寸、无屏通用） |
-| **[`yes999zc/home-mate-gateway-android`](https://github.com/yes999zc/home-mate-gateway-android)** | [`v2.6.3`](https://github.com/yes999zc/home-mate-gateway-android/releases/tag/v2.6.3) | Android 通用自适应 APK（带屏音箱、86 墙面屏、平板与斐讯 R1，含**小瑞像素桌宠**与 **R1 一键安装包**） |
+| **`yes999zc/home-mate-gateway-esp32`** *（本仓）* | [`v0.2.1`](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.2.1) | 全新 ESP-IDF 6.1 一仓三板 ESP32-S3 网关（CHD 3.5 寸五屏小瑞 UI + DVP 摄像头 + 实时天气 + 全双工 S2S、CubeBox 1.54 寸、无屏通用） |
+| **[`yes999zc/home-mate-gateway-android`](https://github.com/yes999zc/home-mate-gateway-android)** | [`v2.6.4`](https://github.com/yes999zc/home-mate-gateway-android/releases/tag/v2.6.4) | Android 通用自适应 APK（带屏音箱、86 墙面屏、平板与斐讯 R1，含**小瑞像素桌宠**与 **R1 一键安装包**） |
 
 ---
 
@@ -81,7 +81,7 @@ idf.py -B build-cube -DSDKCONFIG=build-cube/sdkconfig -DSDKCONFIG_DEFAULTS="sdkc
 idf.py -B build-headless -DSDKCONFIG=build-headless/sdkconfig -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/esp32s3-headless.defaults" set-target esp32s3 build
 ```
 
-### 3. 烧录预编译固件（`v0.2.0`，小白推荐免编译）
+### 3. 烧录预编译固件（`v0.2.1`，小白推荐免编译）
 
 #### 方式 A：浏览器网页一键刷机（零命令行 · Chrome / Edge 插线即刷）
 
@@ -94,7 +94,7 @@ idf.py -B build-headless -DSDKCONFIG=build-headless/sdkconfig -DSDKCONFIG_DEFAUL
 
 #### 方式 B：离线命令行烧录（`esptool.py`）
 
-从 **[Releases (`v0.2.0`)](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.2.0)** 下载对应板型预编译压缩包并解压（可顺手核对 `SHA256SUMS.txt`）。先在电脑安装 `esptool`（需 Python 3），务必使用 `@flash_args` 烧录以保留已有的 Wi-Fi NVS（`0x9000`）与资源分区（`0x800000`）：
+从 **[Releases (`v0.2.1`)](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.2.1)** 下载对应板型预编译压缩包并解压（可顺手核对 `SHA256SUMS.txt`）。先在电脑安装 `esptool`（需 Python 3），务必使用 `@flash_args` 烧录以保留已有的 Wi-Fi NVS（`0x9000`）与资源分区（`0x800000`）：
 
 ```bash
 # 安装烧录工具（首次执行一次即可）
@@ -127,9 +127,9 @@ esptool.py --chip esp32s3 -p <串口> write_flash 0x800000 assets.bin
 ## AI 编程助手一键烧录与配对提示词
 
 ```text
-请帮我将我的 ESP32-S3 设备（16MB Flash + 8MB OPI PSRAM，CHD 3.5 寸 / Xingzhi Cube 1.54 寸 / 无屏板）刷入 https://github.com/yes999zc/home-mate-gateway-esp32（`v0.2.0`）并接入局域网 <CORE_IP> 的 Home Mate Core `v0.7.1`：
+请帮我将我的 ESP32-S3 设备（16MB Flash + 8MB OPI PSRAM，CHD 3.5 寸 / Xingzhi Cube 1.54 寸 / 无屏板）刷入 https://github.com/yes999zc/home-mate-gateway-esp32（`v0.2.1`）并接入局域网 <CORE_IP> 的 Home Mate Core `v0.7.2`：
 1. 检查 `http://<CORE_IP>:8930/api/v0/status` 确认运行 `hm-core v0.7.0+` 且开启 `HM_GATEWAY_ALLOW_LAN=1`（`:8932` 与 UDP `:8933`）。
-2. 从 Release `v0.2.0` 下载对应板型的预编译固件（校验 `SHA256SUMS.txt`）或使用 ESP-IDF 6.1 本地编译并运行宿主机单元测试（`for t in tests/host/test_*.py; do python3 "$t"; done` + `python3 tools/privacy_scan.py`）。
+2. 从 Release `v0.2.1` 下载对应板型的预编译固件（校验 `SHA256SUMS.txt`）或使用 ESP-IDF 6.1 本地编译并运行宿主机单元测试（`for t in tests/host/test_*.py; do python3 "$t"; done` + `python3 tools/privacy_scan.py`）。
 3. 帮我安装 `esptool` 并识别串口（Windows 为 `COMx`，macOS 为 `/dev/cu.usbmodem*`），执行 `esptool.py --chip esp32s3 -p <串口> write_flash @flash_args` 烧录（绝不擦除 `0x9000` NVS 或 `0x800000` 资源分区）。
 4. 全新板子引导我连 `HomeMate-Setup-XXXX` 访问 `http://192.168.4.1/` 配网；验证连上 `:8932`，用默认唤醒词「你好小智」实测，并测试 Web 控制台 `DisplayImage` 投屏及（CHD 3.5 寸）五屏 UI 与摄像头抓拍。
 ```

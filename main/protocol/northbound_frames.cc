@@ -26,7 +26,7 @@ const char* GatewayVersion() {
 #ifdef HM_GATEWAY_VERSION_STR
     return HM_GATEWAY_VERSION_STR;
 #else
-    return "0.2.0";
+    return "0.2.1";
 #endif
 }
 
