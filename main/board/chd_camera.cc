@@ -125,6 +125,8 @@ void ChdCamera::EnterStandbyLocked() {
     esp_camera_deinit();
     active_ = false;
     has_applied_flip_ = false;
+    // Allow shared I2C1 bus & GC2145 SCCB pins to settle briefly after stopping XCLK.
+    vTaskDelay(pdMS_TO_TICKS(25));
 }
 
 bool ChdCamera::Init(bool initial_flip, bool screen_rotated_180) {
