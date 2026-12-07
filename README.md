@@ -17,7 +17,7 @@ Built from scratch with minimal official ESP-IDF components (zero `xiaozhi-esp32
 
 | Repository | Latest | Role |
 | :--- | :--- | :--- |
-| **[`yes999zc/home-mate`](https://github.com/yes999zc/home-mate)** | [`v0.7.0`](https://github.com/yes999zc/home-mate/releases/tag/v0.7.0) | Sovereign Edge Brain (`hm-core`) + Vue 3 Web Console (`DisplayImage` & Camera/Vision LLM pipeline) + WakeNet9 admission + Master Brain Agent |
+| **[`yes999zc/home-mate`](https://github.com/yes999zc/home-mate)** | [`v0.7.1`](https://github.com/yes999zc/home-mate/releases/tag/v0.7.1) | Sovereign Edge Brain (`hm-core`) + Vue 3 Web Console (`DisplayImage` & Camera/Vision LLM pipeline) + WakeNet9 admission + Master Brain Agent |
 | **[`yes999zc/home-mate-gateway-linux`](https://github.com/yes999zc/home-mate-gateway-linux)** | [`v0.3.2`](https://github.com/yes999zc/home-mate-gateway-linux/releases/tag/v0.3.2) | Unified Rust Linux speaker gateway (Echo Dot 2 & Xiaomi LX06 256 MB / 128 MB, prebuilt KWS, 2 MiB log cap & STFT-ERB RES) |
 | **`yes999zc/home-mate-gateway-esp32`** *(this repo)* | [`v0.2.0`](https://github.com/yes999zc/home-mate-gateway-esp32/releases/tag/v0.2.0) | Clean ESP-IDF 6.1 multi-board ESP32-S3 gateway (CHD 3.5" 5-screen XiaoRui UI + DVP Camera + Weather + Full-Duplex S2S, CubeBox 1.54", Headless) |
 | **[`yes999zc/home-mate-gateway-android`](https://github.com/yes999zc/home-mate-gateway-android)** | [`v2.6.3`](https://github.com/yes999zc/home-mate-gateway-android/releases/tag/v2.6.3) | Universal adaptive Android APK for smart displays, 86 panels, tablets, phones & Phicomm R1 (with **Xiao Rui Desktop Pet** & **R1 Installer**) |
@@ -127,7 +127,7 @@ esptool.py --chip esp32s3 -p <PORT> write_flash 0x800000 assets.bin
 ## Copy-Paste AI Coding Agent Quickstart
 
 ```text
-Help me flash and pair my ESP32-S3 device (16 MB Flash + 8 MB OPI PSRAM; CHD 3.5" / Xingzhi Cube 1.54" / Headless) from https://github.com/yes999zc/home-mate-gateway-esp32 (`v0.2.0`) to my Home Mate Core `v0.7.0` at <CORE_IP>:
+Help me flash and pair my ESP32-S3 device (16 MB Flash + 8 MB OPI PSRAM; CHD 3.5" / Xingzhi Cube 1.54" / Headless) from https://github.com/yes999zc/home-mate-gateway-esp32 (`v0.2.0`) to my Home Mate Core `v0.7.1` at <CORE_IP>:
 1. Verify `http://<CORE_IP>:8930/api/v0/status` reports `hm-core v0.7.0+` with `HM_GATEWAY_ALLOW_LAN=1` (`:8932` & UDP `:8933`).
 2. Download the matching board firmware bundle from Release `v0.2.0` (verify `SHA256SUMS.txt`) or build with ESP-IDF 6.1 and run the pure C++ host tests (`for t in tests/host/test_*.py; do python3 "$t"; done` + `python3 tools/privacy_scan.py`).
 3. Install `esptool`, identify my serial port (`COMx` on Windows, `/dev/cu.usbmodem*` on macOS), and flash with `esptool.py --chip esp32s3 -p <PORT> write_flash @flash_args` (never erasing `0x9000` NVS or `0x800000` assets).
