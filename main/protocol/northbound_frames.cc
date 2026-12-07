@@ -276,6 +276,22 @@ bool ParseCoreFrame(const char* json_line, size_t len, CoreFrame* out) {
     } else if (out->raw_type == "time_set") {
         out->type = CoreFrameType::kTimeSet;
         out->ts_ms = GetU64Field(root, "ts_ms");
+    } else if (out->raw_type == "weather_set") {
+        out->type = CoreFrameType::kWeatherSet;
+        const cJSON* temp_item = cJSON_GetObjectItemCaseSensitive(root, "temp_c");
+        const cJSON* code_item = cJSON_GetObjectItemCaseSensitive(root, "code");
+        if (!cJSON_IsNumber(code_item)) {
+            code_item = cJSON_GetObjectItemCaseSensitive(root, "weather_code");
+        }
+        if (cJSON_IsNumber(temp_item) && temp_item->valuedouble >= -60.0 &&
+            temp_item->valuedouble <= 65.0) {
+            out->weather_temp_c = static_cast<int16_t>(std::lround(temp_item->valuedouble));
+            const double raw_code = cJSON_IsNumber(code_item) ? code_item->valuedouble : 0.0;
+            out->weather_code = (raw_code >= 0.0 && raw_code <= 99.0)
+                                    ? static_cast<uint8_t>(std::lround(raw_code))
+                                    : 0U;
+            out->weather_valid = true;
+        }
     } else if (out->raw_type == "display_image") {
         out->type = CoreFrameType::kDisplayImage;
         out->device = GetStringField(root, "device");

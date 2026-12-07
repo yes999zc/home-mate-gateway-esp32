@@ -70,6 +70,32 @@ extern const uint8_t _binary_s2_diff_wink_png_end[];
 
 extern const uint8_t _binary_s5_game_icon_png_start[];
 extern const uint8_t _binary_s5_game_icon_png_end[];
+extern const uint8_t _binary_ic_mic_on_png_start[];
+extern const uint8_t _binary_ic_mic_on_png_end[];
+extern const uint8_t _binary_ic_mic_off_png_start[];
+extern const uint8_t _binary_ic_mic_off_png_end[];
+extern const uint8_t _binary_ic_mic_on_cyan_png_start[];
+extern const uint8_t _binary_ic_mic_on_cyan_png_end[];
+extern const uint8_t _binary_ic_mic_on_ink_png_start[];
+extern const uint8_t _binary_ic_mic_on_ink_png_end[];
+extern const uint8_t _binary_ic_wave_png_start[];
+extern const uint8_t _binary_ic_wave_png_end[];
+extern const uint8_t _binary_ic_music_png_start[];
+extern const uint8_t _binary_ic_music_png_end[];
+extern const uint8_t _binary_ic_heart_png_start[];
+extern const uint8_t _binary_ic_heart_png_end[];
+extern const uint8_t _binary_ic_sparkle_png_start[];
+extern const uint8_t _binary_ic_sparkle_png_end[];
+extern const uint8_t _binary_ic_diag_png_start[];
+extern const uint8_t _binary_ic_diag_png_end[];
+extern const uint8_t _binary_ic_wx_sun_png_start[];
+extern const uint8_t _binary_ic_wx_sun_png_end[];
+extern const uint8_t _binary_ic_wx_cloud_png_start[];
+extern const uint8_t _binary_ic_wx_cloud_png_end[];
+extern const uint8_t _binary_ic_wx_rain_png_start[];
+extern const uint8_t _binary_ic_wx_rain_png_end[];
+extern const uint8_t _binary_ic_wx_snow_png_start[];
+extern const uint8_t _binary_ic_wx_snow_png_end[];
 }
 
 namespace hm {
@@ -109,6 +135,19 @@ constexpr EmbeddedAssetEntry kEmbeddedAssets[] = {
     HM_EMBED_ENTRY("s2_diff_mouth_wide.png", s2_diff_mouth_wide_png),
     HM_EMBED_ENTRY("s2_diff_wink.png", s2_diff_wink_png),
     HM_EMBED_ENTRY("s5_game_icon.png", s5_game_icon_png),
+    HM_EMBED_ENTRY("ic_mic_on.png", ic_mic_on_png),
+    HM_EMBED_ENTRY("ic_mic_off.png", ic_mic_off_png),
+    HM_EMBED_ENTRY("ic_mic_on_cyan.png", ic_mic_on_cyan_png),
+    HM_EMBED_ENTRY("ic_mic_on_ink.png", ic_mic_on_ink_png),
+    HM_EMBED_ENTRY("ic_wave.png", ic_wave_png),
+    HM_EMBED_ENTRY("ic_music.png", ic_music_png),
+    HM_EMBED_ENTRY("ic_heart.png", ic_heart_png),
+    HM_EMBED_ENTRY("ic_sparkle.png", ic_sparkle_png),
+    HM_EMBED_ENTRY("ic_diag.png", ic_diag_png),
+    HM_EMBED_ENTRY("ic_wx_sun.png", ic_wx_sun_png),
+    HM_EMBED_ENTRY("ic_wx_cloud.png", ic_wx_cloud_png),
+    HM_EMBED_ENTRY("ic_wx_rain.png", ic_wx_rain_png),
+    HM_EMBED_ENTRY("ic_wx_snow.png", ic_wx_snow_png),
 };
 
 #undef HM_EMBED_ENTRY
@@ -505,6 +544,7 @@ PhaseBStateSnapshot PhaseBDisplay::BuildSnapshotLocked() {
     s.subtitle_visible = subtitle_visible_;
     s.subtitle_active = !subtitle_full_.empty();
     s.rotated_180 = rotated_180_;
+    s.weather = weather_;
     return s;
 }
 
@@ -593,6 +633,18 @@ void PhaseBDisplay::SetTimeMs(uint64_t ts_ms) {
     tv.tv_sec = static_cast<time_t>(ts_ms / 1000ULL);
     tv.tv_usec = static_cast<suseconds_t>((ts_ms % 1000ULL) * 1000ULL);
     settimeofday(&tv, nullptr);
+}
+
+void PhaseBDisplay::SetWeather(const WeatherData& weather) {
+    DisplayLockGuard lock;
+    if (!lock) return;
+    if (weather_.from_core && !weather.from_core) {
+        return;
+    }
+    weather_ = weather;
+    if (active_view_) {
+        active_view_->OnStateChanged(BuildSnapshotLocked());
+    }
 }
 
 void PhaseBDisplay::SetTelemetry(const DisplayTelemetry& telemetry) {

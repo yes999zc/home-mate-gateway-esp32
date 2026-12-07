@@ -36,6 +36,7 @@ public:
     void SetLinkVisual(ServerLinkVisual visual) override;
     void SetMuteState(bool muted, bool synced) override;
     void SetTimeMs(uint64_t ts_ms) override;
+    void SetWeather(const WeatherData& weather) override;
     void SetTelemetry(const DisplayTelemetry& telemetry) override;
     void ShowNotification(const std::string& text) override;
 
@@ -174,6 +175,7 @@ private:
     bool backlight_dimmed_ = false;
     int volume_pct_ = 65;
     bool rotated_180_ = false;
+    WeatherData weather_;
 
     AudioLevelsAtomic audio_atomics_;
     AudioLevelsSnapshot audio_snap_;

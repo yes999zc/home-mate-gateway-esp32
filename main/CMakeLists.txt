@@ -7,6 +7,7 @@ set(MAIN_SRCS
     "protocol/northbound_client.cc"
     "protocol/discovery.cc"
     "net/wifi_provisioning.cc"
+    "net/weather_fetcher.cc"
     "ui/ui_log.cc"
 )
 
@@ -18,6 +19,7 @@ set(MAIN_REQUIRES
     esp_driver_spi
     esp_adc
     esp_event
+    esp_http_client
     esp_http_server
     esp_netif
     esp_partition

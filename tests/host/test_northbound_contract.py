@@ -164,6 +164,15 @@ int main() {
     assert(hm::ParseCoreFrame(dm_json, std::strlen(dm_json), &f));
     assert(f.type == hm::CoreFrameType::kDismissImage && f.task_id == "IMG-2");
 
+    const char* wx_json = R"({"type":"weather_set","temp_c":21.6,"code":61})";
+    assert(hm::ParseCoreFrame(wx_json, std::strlen(wx_json), &f));
+    assert(f.type == hm::CoreFrameType::kWeatherSet && f.weather_valid &&
+           f.weather_temp_c == 22 && f.weather_code == 61);
+
+    const char* wx_bad = R"({"type":"weather_set","temp_c":200,"code":0})";
+    assert(hm::ParseCoreFrame(wx_bad, std::strlen(wx_bad), &f));
+    assert(f.type == hm::CoreFrameType::kWeatherSet && !f.weather_valid);
+
     const char* unk_json = R"({"type":"future_frame_v3","foo":123})";
     assert(hm::ParseCoreFrame(unk_json, std::strlen(unk_json), &f));
     assert(f.type == hm::CoreFrameType::kUnknown);

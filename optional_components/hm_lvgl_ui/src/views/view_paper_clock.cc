@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Screen 3: Paper-Ink Minimalist Desk Clock & Focus Screen (0 KB image PSRAM, zero logs).
+// Screen 3: Paper-Ink Minimalist Desk Clock & Focus Screen (tiny ~2 KB vector icons only, zero logs).
 // Oversized clock + date/battery/charging + interactive 25-min Pomodoro + lightweight subtitle strip.
 
 #include "phase_b_view.h"
@@ -25,14 +25,6 @@ const char* WeekdayZh(int wday) {
     return kDays[wday];
 }
 
-const char* BatterySymbol(uint8_t pct) {
-    if (pct >= 85) return LV_SYMBOL_BATTERY_FULL;
-    if (pct >= 60) return LV_SYMBOL_BATTERY_3;
-    if (pct >= 35) return LV_SYMBOL_BATTERY_2;
-    if (pct >= 15) return LV_SYMBOL_BATTERY_1;
-    return LV_SYMBOL_BATTERY_EMPTY;
-}
-
 class PaperClockView final : public PhaseBView {
 public:
     void OnShow(lv_obj_t* parent, PhaseBViewHost* host, const PhaseBStateSnapshot& snap) override {
@@ -52,19 +44,63 @@ public:
         lv_obj_remove_flag(sheet_, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(sheet_, LV_OBJ_FLAG_CLICKABLE);
 
-        // Top hairline status strip
+        // Top hairline status strip: Date + Weather (left) & Clickable Mute Pill + Battery (right)
         date_label_ = lv_label_create(sheet_);
         lv_obj_set_pos(date_label_, 20, 12);
-        lv_obj_set_width(date_label_, 240);
+        lv_obj_set_width(date_label_, 210);
         lv_obj_set_style_text_font(date_label_, font, 0);
         lv_obj_set_style_text_color(date_label_, lv_color_hex(kInkMuted), 0);
         lv_label_set_text(date_label_, "纸墨桌钟");
 
+        wx_row_ = lv_obj_create(sheet_);
+        lv_obj_set_pos(wx_row_, 228, 9);
+        lv_obj_set_size(wx_row_, 78, 24);
+        lv_obj_set_style_bg_opa(wx_row_, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(wx_row_, 0, 0);
+        lv_obj_set_style_pad_all(wx_row_, 0, 0);
+        lv_obj_remove_flag(wx_row_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(wx_row_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(wx_row_, LV_OBJ_FLAG_HIDDEN);
+
+        wx_icon_img_ = lv_image_create(wx_row_);
+        lv_obj_set_pos(wx_icon_img_, 0, 2);
+        lv_obj_remove_flag(wx_icon_img_, LV_OBJ_FLAG_CLICKABLE);
+
+        wx_temp_label_ = lv_label_create(wx_row_);
+        lv_obj_set_pos(wx_temp_label_, 24, 3);
+        lv_obj_set_style_text_font(wx_temp_label_, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(wx_temp_label_, lv_color_hex(kInkDark), 0);
+        lv_label_set_text(wx_temp_label_, "");
+
+        mute_btn_ = lv_obj_create(sheet_);
+        lv_obj_set_pos(mute_btn_, 312, 6);
+        lv_obj_set_size(mute_btn_, 86, 30);
+        lv_obj_set_ext_click_area(mute_btn_, 8);
+        lv_obj_set_style_radius(mute_btn_, 15, 0);
+        lv_obj_set_style_bg_color(mute_btn_, lv_color_hex(kPaperCard), 0);
+        lv_obj_set_style_bg_opa(mute_btn_, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(mute_btn_, 1, 0);
+        lv_obj_set_style_border_color(mute_btn_, lv_color_hex(kRuleLine), 0);
+        lv_obj_set_style_pad_all(mute_btn_, 0, 0);
+        lv_obj_remove_flag(mute_btn_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(mute_btn_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(mute_btn_, MuteClickCb, LV_EVENT_CLICKED, this);
+
+        mute_icon_img_ = lv_image_create(mute_btn_);
+        lv_obj_set_pos(mute_icon_img_, 8, 5);
+        lv_obj_remove_flag(mute_icon_img_, LV_OBJ_FLAG_CLICKABLE);
+
+        mute_label_ = lv_label_create(mute_btn_);
+        lv_obj_set_pos(mute_label_, 30, 5);
+        lv_obj_set_style_text_font(mute_label_, font, 0);
+        lv_obj_set_style_text_color(mute_label_, lv_color_hex(kInkDark), 0);
+        lv_label_set_text(mute_label_, "开麦");
+
         status_right_label_ = lv_label_create(sheet_);
-        lv_obj_set_pos(status_right_label_, 260, 12);
-        lv_obj_set_width(status_right_label_, 200);
+        lv_obj_set_pos(status_right_label_, 402, 12);
+        lv_obj_set_width(status_right_label_, 58);
         lv_obj_set_style_text_align(status_right_label_, LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_set_style_text_font(status_right_label_, font, 0);
+        lv_obj_set_style_text_font(status_right_label_, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(status_right_label_, lv_color_hex(kInkMuted), 0);
         lv_label_set_text(status_right_label_, "");
 
@@ -185,9 +221,17 @@ public:
     }
 
     void OnHide() override {
+        mic_icon_.Unload(true);
+        wx_icon_.Unload(true);
         root_ = nullptr;
         sheet_ = nullptr;
         date_label_ = nullptr;
+        wx_row_ = nullptr;
+        wx_icon_img_ = nullptr;
+        wx_temp_label_ = nullptr;
+        mute_btn_ = nullptr;
+        mute_icon_img_ = nullptr;
+        mute_label_ = nullptr;
         status_right_label_ = nullptr;
         top_rule_ = nullptr;
         clock_row_ = nullptr;
@@ -219,7 +263,7 @@ public:
 
     void OnFontChanged(const lv_font_t* font) override {
         if (date_label_) lv_obj_set_style_text_font(date_label_, font, 0);
-        if (status_right_label_) lv_obj_set_style_text_font(status_right_label_, font, 0);
+        if (mute_label_) lv_obj_set_style_text_font(mute_label_, font, 0);
         if (pomo_tag_label_) lv_obj_set_style_text_font(pomo_tag_label_, font, 0);
         if (pomo_hint_label_) lv_obj_set_style_text_font(pomo_hint_label_, font, 0);
         if (pomo_reset_label_) lv_obj_set_style_text_font(pomo_reset_label_, font, 0);
@@ -250,18 +294,37 @@ private:
             lv_label_set_text(date_label_, dbuf);
         }
 
-        char rbuf[48];
-        if (snap.telemetry.has_battery) {
-            std::snprintf(rbuf, sizeof(rbuf), "%s  %s %u%%%s",
-                          snap.muted ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX,
-                          BatterySymbol(snap.telemetry.battery_pct),
-                          static_cast<unsigned>(snap.telemetry.battery_pct),
-                          snap.telemetry.charging ? LV_SYMBOL_CHARGE : "");
-        } else {
-            std::snprintf(rbuf, sizeof(rbuf), "%s",
-                          snap.muted ? (LV_SYMBOL_MUTE " 已静音") : (LV_SYMBOL_VOLUME_MAX " 监听中"));
+        if (wx_row_ != nullptr && wx_icon_img_ != nullptr && wx_temp_label_ != nullptr && host_ != nullptr) {
+            if (snap.weather.valid) {
+                wx_icon_.LoadPng(host_, WeatherIconFilename(snap.weather.kind), wx_icon_img_);
+                char wbuf[16];
+                std::snprintf(wbuf, sizeof(wbuf), "%d°C", static_cast<int>(snap.weather.temp_c));
+                lv_label_set_text(wx_temp_label_, wbuf);
+                lv_obj_remove_flag(wx_row_, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(wx_row_, LV_OBJ_FLAG_HIDDEN);
+            }
         }
-        lv_label_set_text(status_right_label_, rbuf);
+
+        if (mute_btn_ != nullptr && mute_icon_img_ != nullptr && mute_label_ != nullptr && host_ != nullptr) {
+            mic_icon_.LoadPng(host_, snap.muted ? "ic_mic_off.png" : "ic_mic_on_ink.png",
+                              mute_icon_img_);
+            lv_label_set_text(mute_label_, snap.muted ? "已静音" : "开麦");
+            lv_obj_set_style_border_color(mute_btn_,
+                                          lv_color_hex(snap.muted ? 0xFB7185 : kRuleLine), 0);
+            lv_obj_set_style_text_color(mute_label_,
+                                        lv_color_hex(snap.muted ? 0xB91C1C : kInkDark), 0);
+        }
+
+        if (snap.telemetry.has_battery) {
+            char rbuf[24];
+            std::snprintf(rbuf, sizeof(rbuf), "%u%%%s",
+                          static_cast<unsigned>(snap.telemetry.battery_pct),
+                          snap.telemetry.charging ? "+" : "");
+            lv_label_set_text(status_right_label_, rbuf);
+        } else {
+            lv_label_set_text(status_right_label_, "");
+        }
     }
 
     void UpdatePomodoroLocked() {
@@ -312,6 +375,14 @@ private:
         }
     }
 
+    static void MuteClickCb(lv_event_t* e) {
+        auto* self = static_cast<PaperClockView*>(lv_event_get_user_data(e));
+        if (self == nullptr || self->host_ == nullptr) return;
+        if (self->host_->WasSwipe() || self->host_->IsInTouchBootGuard()) return;
+        self->host_->NotifyTouchActivity();
+        self->host_->RequestMuteToggle();
+    }
+
     static void PomoToggleCb(lv_event_t* e) {
         auto* self = static_cast<PaperClockView*>(lv_event_get_user_data(e));
         if (self == nullptr || self->host_ == nullptr) return;
@@ -335,6 +406,12 @@ private:
     lv_obj_t* root_ = nullptr;
     lv_obj_t* sheet_ = nullptr;
     lv_obj_t* date_label_ = nullptr;
+    lv_obj_t* wx_row_ = nullptr;
+    lv_obj_t* wx_icon_img_ = nullptr;
+    lv_obj_t* wx_temp_label_ = nullptr;
+    lv_obj_t* mute_btn_ = nullptr;
+    lv_obj_t* mute_icon_img_ = nullptr;
+    lv_obj_t* mute_label_ = nullptr;
     lv_obj_t* status_right_label_ = nullptr;
     lv_obj_t* top_rule_ = nullptr;
     lv_obj_t* clock_row_ = nullptr;
@@ -348,6 +425,8 @@ private:
     lv_obj_t* pomo_reset_label_ = nullptr;
     lv_obj_t* sub_strip_ = nullptr;
     lv_obj_t* sub_label_ = nullptr;
+    ManagedRgb565A8Sprite mic_icon_;
+    ManagedRgb565A8Sprite wx_icon_;
 };
 
 }  // namespace

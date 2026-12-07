@@ -38,7 +38,14 @@ struct TouchMapConfig {
     uint16_t disp_h = 320;
     bool swap_xy = true;
     bool mirror_x = false;
-    bool mirror_y = false;
+    bool mirror_y = true;
+    // Optional linear calibration on post-swap, pre-mirror axes (0/0 = 1:1 identity).
+    // Hardware-measured on CHD-ESP32-S3-BOX 3.5" E350S030-D (FT6336U chip=0x64):
+    // horizontal axis (raw_y) is 1:1 [0..479]; vertical axis (raw_x) spans [44..306].
+    uint16_t cal_x_min = 0;
+    uint16_t cal_x_max = 0;
+    uint16_t cal_y_min = 44;
+    uint16_t cal_y_max = 306;
 };
 
 // Parse 13 bytes read starting at FT6336 register 0x02 (TD_STATUS + 2 x 6-byte touch slots).
@@ -90,6 +97,24 @@ inline bool MapTouchToDisplay(uint16_t raw_x, uint16_t raw_y, const TouchMapConf
     uint16_t my = cfg.swap_xy ? raw_x : raw_y;
     if (mx >= cfg.disp_w || my >= cfg.disp_h) {
         return false;
+    }
+    if (cfg.cal_x_max > cfg.cal_x_min) {
+        const int32_t span = static_cast<int32_t>(cfg.cal_x_max - cfg.cal_x_min);
+        const int32_t max_out = static_cast<int32_t>(cfg.disp_w - 1U);
+        const int32_t scaled =
+            ((static_cast<int32_t>(mx) - static_cast<int32_t>(cfg.cal_x_min)) * max_out +
+             span / 2) /
+            span;
+        mx = static_cast<uint16_t>(std::clamp<int32_t>(scaled, 0, max_out));
+    }
+    if (cfg.cal_y_max > cfg.cal_y_min) {
+        const int32_t span = static_cast<int32_t>(cfg.cal_y_max - cfg.cal_y_min);
+        const int32_t max_out = static_cast<int32_t>(cfg.disp_h - 1U);
+        const int32_t scaled =
+            ((static_cast<int32_t>(my) - static_cast<int32_t>(cfg.cal_y_min)) * max_out +
+             span / 2) /
+            span;
+        my = static_cast<uint16_t>(std::clamp<int32_t>(scaled, 0, max_out));
     }
     if (cfg.mirror_x) {
         mx = static_cast<uint16_t>((cfg.disp_w - 1U) - mx);

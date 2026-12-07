@@ -38,6 +38,19 @@ if(CONFIG_HM_UI_LANDSCAPE_35)
         "assets/ui/s2_diff_mouth_wide.png"
         "assets/ui/s2_diff_wink.png"
         "assets/ui/s5_game_icon.png"
+        "assets/icons/ic_mic_on.png"
+        "assets/icons/ic_mic_off.png"
+        "assets/icons/ic_mic_on_cyan.png"
+        "assets/icons/ic_mic_on_ink.png"
+        "assets/icons/ic_wave.png"
+        "assets/icons/ic_music.png"
+        "assets/icons/ic_heart.png"
+        "assets/icons/ic_sparkle.png"
+        "assets/icons/ic_diag.png"
+        "assets/icons/ic_wx_sun.png"
+        "assets/icons/ic_wx_cloud.png"
+        "assets/icons/ic_wx_rain.png"
+        "assets/icons/ic_wx_snow.png"
     )
 elseif(CONFIG_HM_UI_COMPACT)
     list(APPEND UI_SRCS

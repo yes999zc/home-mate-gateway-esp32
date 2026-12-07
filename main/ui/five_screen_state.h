@@ -242,6 +242,11 @@ public:
         blush_until_ms_ = now_ms + static_cast<uint64_t>(kBlushDurationMs);
     }
 
+    void TriggerBodyPoke(uint64_t now_ms) {
+        poke_until_ms_ = now_ms + 1800ULL;
+        wink_until_ms_ = std::max(wink_until_ms_, now_ms + 1200ULL);
+    }
+
     void TriggerCaptureWink(uint64_t now_ms, uint32_t duration_ms = kWinkDurationMs) {
         wink_until_ms_ = now_ms + static_cast<uint64_t>(duration_ms);
     }
@@ -295,6 +300,7 @@ public:
     uint8_t audio_energy() const { return audio_energy_; }
 
     bool is_winking(uint64_t now_ms) const { return now_ms < wink_until_ms_; }
+    bool is_poked(uint64_t now_ms) const { return now_ms < poke_until_ms_; }
     bool is_dizzy(uint64_t now_ms) const { return now_ms < dizzy_until_ms_; }
     bool is_in_dizzy_cooldown(uint64_t now_ms) const {
         return (now_ms >= dizzy_until_ms_) && (now_ms < dizzy_cooldown_until_ms_);
@@ -373,6 +379,7 @@ private:
     uint64_t dizzy_until_ms_ = 0;
     uint64_t dizzy_cooldown_until_ms_ = 0;
     uint64_t wink_until_ms_ = 0;
+    uint64_t poke_until_ms_ = 0;
     bool has_shake_hit_ = false;
     uint64_t first_shake_ms_ = 0;
 };
@@ -687,8 +694,10 @@ public:
 
     // Captures the current resting gravity orientation (upright 180 deg, upright 0 deg,
     // or flat on desk) as neutral (0, 0) so tilting in any posture controls the sprite.
+    // On CHD-ESP32-S3-BOX ICM-42607 mounting, screen-horizontal (long axis) X is opposite
+    // to raw +ax at 0 deg (so +ax at 180 deg moves sprite right).
     void CalibrateNeutral(int16_t ax_mg, int16_t ay_mg, bool rotated_180) {
-        base_x_mg_ = rotated_180 ? -static_cast<int32_t>(ax_mg) : static_cast<int32_t>(ax_mg);
+        base_x_mg_ = rotated_180 ? static_cast<int32_t>(ax_mg) : -static_cast<int32_t>(ax_mg);
         base_y_mg_ = rotated_180 ? -static_cast<int32_t>(ay_mg) : static_cast<int32_t>(ay_mg);
         has_baseline_ = true;
     }
@@ -720,7 +729,7 @@ public:
 
     bool StepImu(int16_t ax_mg, int16_t ay_mg, bool rotated_180) {
         const int32_t eff_x =
-            (rotated_180 ? -static_cast<int32_t>(ax_mg) : static_cast<int32_t>(ax_mg)) -
+            (rotated_180 ? static_cast<int32_t>(ax_mg) : -static_cast<int32_t>(ax_mg)) -
             base_x_mg_;
         const int32_t eff_y =
             (rotated_180 ? -static_cast<int32_t>(ay_mg) : static_cast<int32_t>(ay_mg)) -

@@ -75,6 +75,7 @@ enum class CoreFrameType : uint8_t {
     kMicSession,
     kAssistantState,
     kTimeSet,
+    kWeatherSet,
     kDisplayImage,
     kDismissImage,
     kCameraCapture,
@@ -125,6 +126,11 @@ struct CoreFrame {
 
     // TimeSet
     uint64_t ts_ms = 0;
+
+    // WeatherSet
+    bool weather_valid = false;
+    int16_t weather_temp_c = 0;
+    uint8_t weather_code = 0;
 
     // DisplayImage
     std::string image_format;  // "png" | "jpeg"

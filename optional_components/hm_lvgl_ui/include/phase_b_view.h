@@ -19,6 +19,7 @@
 #include "ui/display_interface.h"
 #include "ui/five_screen_state.h"
 #include "ui/server_link_ui.h"
+#include "ui/weather_client.h"
 #include "xiaorui_asset_anchors.h"
 
 namespace hm {
@@ -42,6 +43,7 @@ struct PhaseBStateSnapshot {
     std::string subtitle_visible;
     bool subtitle_active = false;
     bool rotated_180 = false;
+    WeatherData weather;
 };
 
 class PhaseBViewHost {

@@ -159,12 +159,19 @@ int main() {
         }
         assert(blink_count == 20);
 
-        // Head-pat blush (2000 ms)
+        // Head-pat blush (2000 ms) & Body-poke wink (1800 ms)
         const uint64_t pat_t = 200000ULL;
         p.TriggerHeadPat(pat_t);
         assert(p.is_blushing(pat_t));
         assert(p.current_diff(pat_t + 1999ULL) == hm::XiaoRuiDiffExpression::kBlush);
         assert(!p.is_blushing(pat_t + 2000ULL));
+
+        const uint64_t poke_t = 210000ULL;
+        p.TriggerBodyPoke(poke_t);
+        assert(p.is_poked(poke_t));
+        assert(p.is_winking(poke_t));
+        assert(p.current_diff(poke_t + 1199ULL) == hm::XiaoRuiDiffExpression::kWink);
+        assert(!p.is_poked(poke_t + 1800ULL));
 
         // IMU shake dizzy: |mag - 1000| > 850 x2 within 1200 ms -> 2500 ms dizzy + 3000 ms cooldown
         const uint64_t s_t = 300000ULL;
@@ -332,28 +339,28 @@ int main() {
         assert(!tilt.StepImu(80, -80, false));
         assert(tilt.vx() == 0.0f && tilt.vy() == 0.0f);
 
-        // Acceleration + exact 0.90 damping when returning to deadzone
+        // Acceleration + exact 0.90 damping when returning to deadzone (CHD long axis: -ax at 0 deg)
         const float start_x = tilt.player_x();
-        tilt.StepImu(300, 0, false);
+        tilt.StepImu(-300, 0, false);
         const float vx_after_accel = tilt.vx();
         assert(vx_after_accel > 0.0f);
         assert(tilt.player_x() > start_x);
         tilt.StepImu(0, 0, false);
         assert(std::fabs(tilt.vx() - vx_after_accel * 0.90f) < 1e-4f);
 
-        // rotated_180 flips both axes
+        // rotated_180 flips both axes (+ax moves right, +ay moves up)
         tilt.Reset();
         tilt.SpawnStar(440.0f, 240.0f);
         const float cx = tilt.player_x();
         const float cy = tilt.player_y();
         tilt.StepImu(300, 250, true);
-        assert(tilt.player_x() < cx);
+        assert(tilt.player_x() > cx);
         assert(tilt.player_y() < cy);
-        assert(tilt.vx() < 0.0f && tilt.vy() < 0.0f);
+        assert(tilt.vx() > 0.0f && tilt.vy() < 0.0f);
 
         // Wall clamping to [0, 480-44] x [0, 286-44]
         for (int i = 0; i < 80; ++i) {
-            tilt.StepImu(-1000, -1000, false);
+            tilt.StepImu(1000, -1000, false);
         }
         assert(tilt.player_x() == 0.0f && tilt.player_y() == 0.0f);
         assert(tilt.vx() == 0.0f && tilt.vy() == 0.0f);
@@ -374,23 +381,23 @@ int main() {
         assert(tilt.star_y() >= hm::TiltStarGame::kStarRadius &&
                tilt.star_y() <= static_cast<float>(hm::TiltStarGame::kArenaHeight) - hm::TiltStarGame::kStarRadius);
 
-        // Regression: INT16_MIN with rotated_180=true accelerates positively (+X/+Y), symmetric to rotated_180=false
+        // Regression: INT16_MIN with rotated_180=true is symmetric to rotated_180=false (no signed overflow)
         tilt.Reset();
         tilt.SpawnStar(440.0f, 240.0f);
         tilt.StepImu(INT16_MIN, INT16_MIN, true);
-        assert(tilt.vx() > 0.0f && tilt.vy() > 0.0f);
+        assert(tilt.vx() < 0.0f && tilt.vy() > 0.0f);
         const float rot_vx = tilt.vx();
         const float rot_vy = tilt.vy();
 
         tilt.Reset();
         tilt.SpawnStar(440.0f, 240.0f);
         tilt.StepImu(INT16_MIN, INT16_MIN, false);
-        assert(tilt.vx() < 0.0f && tilt.vy() < 0.0f);
+        assert(tilt.vx() > 0.0f && tilt.vy() < 0.0f);
         assert(std::fabs(rot_vx + tilt.vx()) < 1e-4f);
         assert(std::fabs(rot_vy + tilt.vy()) < 1e-4f);
 
         // Upright 180-deg stand calibration: resting ay=-1000mg stays centered (zero drift),
-        // and tilting +/-250mg around neutral moves the player smoothly in both directions.
+        // and tilting +/-300mg around neutral moves the player smoothly in both directions.
         tilt.Reset();
         tilt.SpawnStar(440.0f, 240.0f);
         tilt.CalibrateNeutral(0, -1000, true);
@@ -400,7 +407,7 @@ int main() {
         tilt.StepImu(10, -980, true);  // within 80 mg deadzone of upright neutral
         assert(tilt.vx() == 0.0f && tilt.vy() == 0.0f);
         assert(tilt.player_x() == cal_x && tilt.player_y() == cal_y);
-        tilt.StepImu(-300, -700, true);  // relative eff_x=+300, eff_y=-300
+        tilt.StepImu(300, -700, true);  // relative eff_x=+300 (right), eff_y=-300 (up)
         assert(tilt.vx() > 0.0f && tilt.vy() < 0.0f);
         assert(tilt.player_x() > cal_x && tilt.player_y() < cal_y);
     }

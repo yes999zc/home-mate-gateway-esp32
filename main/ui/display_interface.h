@@ -14,6 +14,7 @@
 #include <string>
 
 #include "ui/server_link_ui.h"
+#include "ui/weather_client.h"
 
 namespace hm {
 
@@ -56,6 +57,9 @@ public:
 
     // Clock projection from CoreFrame::TimeSet
     virtual void SetTimeMs(uint64_t ts_ms) { (void)ts_ms; }
+
+    // Weather snapshot from CoreFrame::WeatherSet or standalone plain-HTTP Open-Meteo fallback
+    virtual void SetWeather(const WeatherData& weather) { (void)weather; }
 
     // Periodic telemetry snapshot for Phase B cards / A-view metrics
     virtual void SetTelemetry(const DisplayTelemetry& telemetry) { (void)telemetry; }

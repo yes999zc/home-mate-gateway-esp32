@@ -14,8 +14,10 @@ namespace hm {
 
 namespace {
 
-constexpr int32_t kTopBarHeight = 52;
-constexpr int32_t kVisualArenaHeight = 320 - kTopBarHeight;  // 268 px below top bar
+constexpr int32_t kTopBarHeight = 56;
+constexpr int32_t kArenaTapTopDeadband = 22;     // Screen y >= 78 (generous buffer below top_bar_)
+constexpr int32_t kArenaTapBottomDeadband = 38;  // Screen y <= 282 (generous buffer above dots_bar_)
+constexpr int32_t kVisualArenaHeight = 320 - kTopBarHeight;  // 264 px below top bar
 constexpr float kArenaYScale =
     static_cast<float>(kVisualArenaHeight) / static_cast<float>(FlappyXiaoRuiGame::kArenaHeight);
 constexpr uint32_t kTopBarBg = 0x111827;
@@ -32,7 +34,8 @@ public:
         root_ = parent;
         const lv_font_t* font = host_->ActiveFont();
 
-        // 1. 480x268 Game Arena below 52 px top bar
+        // 1. 480x264 Game Arena below 56 px top bar (non-clickable backdrop; explicit
+        // inset arena_tap_zone_ below handles game taps so top tabs & bottom dots are never hijacked)
         arena_ = lv_obj_create(root_);
         lv_obj_set_pos(arena_, 0, kTopBarHeight);
         lv_obj_set_size(arena_, FlappyXiaoRuiGame::kArenaWidth, kVisualArenaHeight);
@@ -42,9 +45,20 @@ public:
         lv_obj_set_style_border_width(arena_, 0, 0);
         lv_obj_set_style_pad_all(arena_, 0, 0);
         lv_obj_remove_flag(arena_, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_flag(arena_, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(arena_, LV_OBJ_FLAG_EVENT_BUBBLE);
-        lv_obj_add_event_cb(arena_, ArenaTapCb, LV_EVENT_CLICKED, this);
+        lv_obj_remove_flag(arena_, LV_OBJ_FLAG_CLICKABLE);
+
+        arena_tap_zone_ = lv_obj_create(arena_);
+        lv_obj_set_pos(arena_tap_zone_, 0, kArenaTapTopDeadband);
+        lv_obj_set_size(arena_tap_zone_, FlappyXiaoRuiGame::kArenaWidth,
+                        kVisualArenaHeight - kArenaTapTopDeadband - kArenaTapBottomDeadband);
+        lv_obj_set_style_radius(arena_tap_zone_, 0, 0);
+        lv_obj_set_style_bg_opa(arena_tap_zone_, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(arena_tap_zone_, 0, 0);
+        lv_obj_set_style_pad_all(arena_tap_zone_, 0, 0);
+        lv_obj_remove_flag(arena_tap_zone_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(arena_tap_zone_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(arena_tap_zone_, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_add_event_cb(arena_tap_zone_, ArenaTapCb, LV_EVENT_CLICKED, this);
 
         // Pipe pairs (3 pairs = 6 rects) for Flappy mode
         for (size_t i = 0; i < FlappyXiaoRuiGame::kMaxPipes; ++i) {
@@ -96,7 +110,7 @@ public:
         lv_obj_align(prompt_label_, LV_ALIGN_CENTER, 0, -24);
         lv_obj_remove_flag(prompt_label_, LV_OBJ_FLAG_CLICKABLE);
 
-        // 2. Top 52 px mode switcher & diagnostics button bar (44 px tall finger-friendly buttons)
+        // 2. Top 56 px mode switcher & diagnostics button bar (46 px tall finger-friendly buttons)
         top_bar_ = lv_obj_create(root_);
         lv_obj_set_pos(top_bar_, 0, 0);
         lv_obj_set_size(top_bar_, LV_HOR_RES, kTopBarHeight);
@@ -113,10 +127,10 @@ public:
         auto make_tab = [this, font](int x, int w, const char* txt, lv_event_cb_t cb,
                                      lv_obj_t** out_lbl) -> lv_obj_t* {
             lv_obj_t* btn = lv_obj_create(top_bar_);
-            lv_obj_set_pos(btn, x, 4);
-            lv_obj_set_size(btn, w, 44);
-            lv_obj_set_ext_click_area(btn, 4);
-            lv_obj_set_style_radius(btn, 8, 0);
+            lv_obj_set_pos(btn, x, 5);
+            lv_obj_set_size(btn, w, 46);
+            lv_obj_set_ext_click_area(btn, 8);
+            lv_obj_set_style_radius(btn, 10, 0);
             lv_obj_set_style_border_width(btn, 1, 0);
             lv_obj_set_style_pad_all(btn, 0, 0);
             lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
@@ -136,14 +150,37 @@ public:
         tilt_tab_ = make_tab(126, 114, "陀螺吃星", SelectTiltCb, &tilt_tab_lbl_);
 
         score_label_ = lv_label_create(top_bar_);
-        lv_obj_set_pos(score_label_, 244, 14);
-        lv_obj_set_width(score_label_, 136);
+        lv_obj_set_pos(score_label_, 244, 16);
+        lv_obj_set_width(score_label_, 134);
         lv_obj_set_style_text_align(score_label_, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_font(score_label_, font, 0);
         lv_obj_set_style_text_color(score_label_, lv_color_hex(kStarGold), 0);
         lv_label_set_text(score_label_, "得分 0");
 
-        diag_btn_ = make_tab(384, 90, LV_SYMBOL_SETTINGS " 诊断", ToggleDrawerCb, &diag_btn_lbl_);
+        // Crisp vector 3-slider diagnostic button (replaces clunky LV_SYMBOL_SETTINGS glyph)
+        diag_btn_ = lv_obj_create(top_bar_);
+        lv_obj_set_pos(diag_btn_, 382, 5);
+        lv_obj_set_size(diag_btn_, 92, 46);
+        lv_obj_set_ext_click_area(diag_btn_, 8);
+        lv_obj_set_style_radius(diag_btn_, 10, 0);
+        lv_obj_set_style_bg_color(diag_btn_, lv_color_hex(0x1E293B), 0);
+        lv_obj_set_style_border_width(diag_btn_, 1, 0);
+        lv_obj_set_style_border_color(diag_btn_, lv_color_hex(0x334155), 0);
+        lv_obj_set_style_pad_all(diag_btn_, 0, 0);
+        lv_obj_remove_flag(diag_btn_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(diag_btn_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(diag_btn_, ToggleDrawerCb, LV_EVENT_CLICKED, this);
+
+        diag_icon_img_ = lv_image_create(diag_btn_);
+        lv_obj_set_pos(diag_icon_img_, 12, 13);
+        lv_obj_remove_flag(diag_icon_img_, LV_OBJ_FLAG_CLICKABLE);
+        diag_icon_.LoadPng(host_, "ic_diag.png", diag_icon_img_);
+
+        diag_btn_lbl_ = lv_label_create(diag_btn_);
+        lv_obj_set_pos(diag_btn_lbl_, 36, 13);
+        lv_obj_set_style_text_font(diag_btn_lbl_, font, 0);
+        lv_obj_set_style_text_color(diag_btn_lbl_, lv_color_hex(0xF8FAFC), 0);
+        lv_label_set_text(diag_btn_lbl_, "诊断");
 
         // 3. Collapsible Geek Diagnostics Drawer (hidden by default; y=54..286 strictly above dots_bar_)
         drawer_ = lv_obj_create(root_);
@@ -202,8 +239,10 @@ public:
             host_->SetGameImuFlags(false, false);
         }
         player_sprite_.Unload(true);
+        diag_icon_.Unload(true);
         root_ = nullptr;
         arena_ = nullptr;
+        arena_tap_zone_ = nullptr;
         for (auto*& p : pipe_top_) p = nullptr;
         for (auto*& p : pipe_bot_) p = nullptr;
         star_obj_ = nullptr;
@@ -216,6 +255,7 @@ public:
         tilt_tab_lbl_ = nullptr;
         score_label_ = nullptr;
         diag_btn_ = nullptr;
+        diag_icon_img_ = nullptr;
         diag_btn_lbl_ = nullptr;
         drawer_ = nullptr;
         diag_stats_label_ = nullptr;
@@ -496,6 +536,14 @@ private:
         if (self->host_->WasSwipe() || self->host_->IsInTouchBootGuard() || self->drawer_open_) {
             return;
         }
+        if (lv_indev_t* indev = lv_indev_active(); indev != nullptr) {
+            lv_point_t pt{0, 0};
+            lv_indev_get_point(indev, &pt);
+            if (pt.y < (kTopBarHeight + kArenaTapTopDeadband - 2) ||
+                pt.y > (320 - kArenaTapBottomDeadband + 2)) {
+                return;
+            }
+        }
         self->host_->NotifyTouchActivity();
         if (self->tilt_mode_) {
             self->host_->TiltGame().Reset();
@@ -556,6 +604,7 @@ private:
     PhaseBViewHost* host_ = nullptr;
     lv_obj_t* root_ = nullptr;
     lv_obj_t* arena_ = nullptr;
+    lv_obj_t* arena_tap_zone_ = nullptr;
     lv_obj_t* pipe_top_[FlappyXiaoRuiGame::kMaxPipes] = {};
     lv_obj_t* pipe_bot_[FlappyXiaoRuiGame::kMaxPipes] = {};
     lv_obj_t* star_obj_ = nullptr;
@@ -569,6 +618,7 @@ private:
     lv_obj_t* tilt_tab_lbl_ = nullptr;
     lv_obj_t* score_label_ = nullptr;
     lv_obj_t* diag_btn_ = nullptr;
+    lv_obj_t* diag_icon_img_ = nullptr;
     lv_obj_t* diag_btn_lbl_ = nullptr;
 
     lv_obj_t* drawer_ = nullptr;
@@ -578,6 +628,7 @@ private:
     lv_obj_t* log_labels_[6] = {};
 
     ManagedRgb565A8Sprite player_sprite_;
+    ManagedRgb565A8Sprite diag_icon_;
     PhaseBStateSnapshot last_snap_;
     UiLogLine log_snap_[6];
     bool tilt_mode_ = false;

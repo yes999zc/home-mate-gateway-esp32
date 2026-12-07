@@ -25,6 +25,7 @@
 #include "audio/audio_pipeline.h"
 #include "board/assets_partition.h"
 #include "board/board.h"
+#include "net/weather_fetcher.h"
 #include "net/wifi_provisioning.h"
 #include "protocol/clock_sync.h"
 #include "protocol/discovery.h"
@@ -221,6 +222,16 @@ public:
         // Confirm OTA image validity once core subsystems are up so bootloader rollback
         // is cancelled after a healthy OTA boot (clean no-op on non-pending/serial boots).
         ConfirmOtaAppValidIfPending();
+
+        if (board_->GetDisplay() != nullptr) {
+            weather_fetcher_.Start(
+                [this]() { return wifi_.IsConnected(); },
+                [this](const hm::WeatherData& wd) {
+                    if (auto* d = board_->GetDisplay(); d != nullptr) {
+                        d->SetWeather(wd);
+                    }
+                });
+        }
 
         // Main loop: process queued button/touch actions immediately (off esp_timer & LVGL)
         // and push 1 Hz telemetry snapshots to DisplayInterface.
@@ -728,6 +739,20 @@ private:
                 break;
             }
 
+            case hm::CoreFrameType::kWeatherSet: {
+                if (f.weather_valid) {
+                    weather_fetcher_.NotifyCoreWeatherReceived();
+                    hm::WeatherData wd;
+                    wd.valid = true;
+                    wd.temp_c = f.weather_temp_c;
+                    wd.wmo_code = f.weather_code;
+                    wd.kind = hm::ClassifyWmoWeather(f.weather_code);
+                    wd.from_core = true;
+                    if (disp) disp->SetWeather(wd);
+                }
+                break;
+            }
+
             case hm::CoreFrameType::kDisplayImage: {
                 if (disp && disp->SupportsDisplayImage()) {
                     std::vector<uint8_t> raw;
@@ -900,6 +925,7 @@ private:
     std::unique_ptr<hm::Board> board_;
     std::unique_ptr<hm::AudioPipeline> audio_;
     hm::WifiProvisioning wifi_;
+    hm::WeatherFetcher weather_fetcher_;
     hm::NorthboundClient client_;
     hm::WallClockSync clock_sync_;
     hm::GatewaySettings settings_;

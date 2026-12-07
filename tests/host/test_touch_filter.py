@@ -30,9 +30,11 @@ void EncodeSlot(uint8_t buf[13], int slot, uint8_t event_flag, uint16_t raw_x,
     buf[base + 5] = 0x00;
 }
 
-// Inverse of default CHD TouchMapConfig (swap_xy=true, mirror_x=false, mirror_y=false, 480x320)
+// Inverse of default CHD TouchMapConfig (swap_xy=true, mirror_x=false, mirror_y=true,
+// cal_y=[44..306] -> [0..319], 480x320)
 void DisplayToRaw(uint16_t dx, uint16_t dy, uint16_t* raw_x, uint16_t* raw_y) {
-    *raw_x = dy;
+    const uint16_t pre_mirror_y = static_cast<uint16_t>(319U - dy);
+    *raw_x = static_cast<uint16_t>(44U + (static_cast<uint32_t>(pre_mirror_y) * 262U + 159U) / 319U);
     *raw_y = dx;
 }
 
@@ -108,7 +110,7 @@ int main() {
         };
         uint8_t n = filter.Filter(dual, 2, now, out, 2);
         assert(n == 1);
-        assert(out[0].track_id == 1 && out[0].x == 300 && out[0].y == 294);
+        assert(out[0].track_id == 1 && out[0].x == 300 && out[0].y >= 293 && out[0].y <= 295);
         now += 30;
 
         // Next frame: phantom blinks OFF, so user's finger shifts into raw slot 0 (still track_id=1)!
@@ -117,7 +119,7 @@ int main() {
         };
         n = filter.Filter(shifted, 1, now, out, 2);
         assert(n == 1);
-        assert(out[0].track_id == 1 && out[0].x == 300 && out[0].y == 294);
+        assert(out[0].track_id == 1 && out[0].x == 300 && out[0].y >= 293 && out[0].y <= 295);
         now += 30;
 
         // Release real finger
@@ -131,9 +133,39 @@ int main() {
             DisplayToRaw(sx, 160, &rx, &ry);
             RawTouchPoint swipe_pt[1] = {{0, rx, ry, Ft6336EventFlag::kContact}};
             n = filter.Filter(swipe_pt, 1, now, out, 2);
-            assert(n == 1 && out[0].x == sx && out[0].y == 160);
+            assert(n == 1 && out[0].x == sx && out[0].y >= 159 && out[0].y <= 161);
             now += 30;
         }
+    }
+
+    // 2b. Hardware-measured FT6336U Y-axis calibration (rot=180 visual points -> LVGL coords)
+    {
+        TouchMapConfig cfg;
+        uint16_t mx = 0, my = 0;
+        // Screen 5 "陀螺吃星" (visual 183,26 at rot=180 -> raw_x=65, raw_y=296)
+        assert(MapTouchToDisplay(65, 296, cfg, &mx, &my));
+        const uint16_t lv_x_tab = static_cast<uint16_t>(479U - mx);
+        const uint16_t lv_y_tab = static_cast<uint16_t>(319U - my);
+        assert(lv_x_tab == 183);
+        assert(lv_y_tab >= 24 && lv_y_tab <= 28);
+
+        // Screen center (visual 240,160 at rot=180 -> raw_x=175, raw_y=239)
+        assert(MapTouchToDisplay(175, 239, cfg, &mx, &my));
+        assert(static_cast<uint16_t>(479U - mx) == 240);
+        const uint16_t lv_y_mid = static_cast<uint16_t>(319U - my);
+        assert(lv_y_mid >= 158 && lv_y_mid <= 161);
+
+        // Bottom 5-dot bar (visual 240,306 at rot=180 -> raw_x=295, raw_y=239)
+        assert(MapTouchToDisplay(295, 239, cfg, &mx, &my));
+        const uint16_t lv_y_bot = static_cast<uint16_t>(319U - my);
+        assert(lv_y_bot >= 303 && lv_y_bot <= 308);
+
+        // Extreme bezel clamp (raw_x=30 -> y=0, raw_x=315 -> y=319) & garbage reject (raw_x=4095)
+        assert(MapTouchToDisplay(30, 100, cfg, &mx, &my));
+        assert(static_cast<uint16_t>(319U - my) == 0);
+        assert(MapTouchToDisplay(315, 100, cfg, &mx, &my));
+        assert(static_cast<uint16_t>(319U - my) == 319);
+        assert(!MapTouchToDisplay(4095, 100, cfg, &mx, &my));
     }
 
     // 3. Normal rapid user tapping (e.g. 6 quick taps of 90 ms each on same Flappy Bird spot)
