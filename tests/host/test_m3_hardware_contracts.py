@@ -349,6 +349,29 @@ def check_hardware_and_concurrency_redlines() -> None:
     assert btn_m is not None
     assert "nvs_set_" not in btn_m.group(1) and "nvs_commit" not in btn_m.group(1)
 
+    # 7. P1-1 shared I2C1 concurrency guards & contiguous PSRAM reservation
+    touch_cc = strip_cpp_comments(read_text("optional_components/hm_lvgl_ui/src/touch_ft6336.cc"))
+    codec_cc = strip_cpp_comments(read_text("main/board/box_audio_codec.cc"))
+    init_rot_m = re.search(r"void InitRotation\(bool imu_ok\)(.*?)void InitAudio\(\)", board_cc, re.S)
+    assert init_rot_m is not None
+    assert "SharedI2c1AccessGuard" in init_rot_m.group(1), (
+        "InitRotation must guard imu_.ReadAccelMg() with SharedI2c1AccessGuard"
+    )
+    assert "SharedI2c1PollGuard" in touch_cc and "SharedI2c1PollPauseGuard" in touch_cc
+    assert "SharedI2c1PollGuard" in poll_m.group(1), "PollImuRotation must guard I2C1 with SharedI2c1PollGuard"
+    assert "SharedI2c1AccessGuard" in codec_cc, "BoxAudioCodec must serialize I2C1 with SharedI2c1AccessGuard"
+    assert "SharedI2c1PollPauseGuard" in codec_cc, (
+        "BoxAudioCodec ctor/dtor must pause I2C1 polling during bus device registration"
+    )
+    assert "SharedI2c1PollPauseGuard" in cam_cc and "SharedI2c1AccessGuard" in cam_cc
+    assert "AcquirePsramReserveLocked" in cam_cc and "heap_caps_get_largest_free_block" in cam_cc
+
+    # 8. P2-1 UpdateLinkVisual() must not be called inside StartStaOrPortal (sys_evt callback)
+    wifi_cb_m = re.search(r"wifi_\.StartStaOrPortal\s*\((.*?)\}\);\s*", main_code, re.S)
+    assert wifi_cb_m is not None
+    assert "UpdateLinkVisual(" not in wifi_cb_m.group(1), "UpdateLinkVisual() must not run in sys_evt callback"
+    assert "RequestLinkVisualRefresh(" in wifi_cb_m.group(1)
+
 
 def main() -> int:
     check_cpp_harness()

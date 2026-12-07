@@ -25,6 +25,39 @@ namespace hm {
 void RegisterSharedI2cBus(i2c_master_bus_handle_t bus);
 void TryResetSharedI2cBus(const char* source, esp_err_t err);
 
+// Cross-task shared I2C1 coordination guards (P1-1):
+//   - SharedI2c1PollPauseGuard: held by ChdCamera during active init/capture/deinit so
+//     FT6336, ICM-42607 IMU polling, and TryResetSharedI2cBus skip cleanly without blocking LVGL.
+//   - SharedI2c1PollGuard: non-blocking try-lock used by LVGL timers (touch / IMU / reset).
+//   - SharedI2c1AccessGuard: blocking lock serializing camera SCCB/init/deinit and codec I2C ops.
+class SharedI2c1PollPauseGuard {
+public:
+    SharedI2c1PollPauseGuard();
+    ~SharedI2c1PollPauseGuard();
+    SharedI2c1PollPauseGuard(const SharedI2c1PollPauseGuard&) = delete;
+    SharedI2c1PollPauseGuard& operator=(const SharedI2c1PollPauseGuard&) = delete;
+};
+
+class SharedI2c1PollGuard {
+public:
+    SharedI2c1PollGuard();
+    ~SharedI2c1PollGuard();
+    SharedI2c1PollGuard(const SharedI2c1PollGuard&) = delete;
+    SharedI2c1PollGuard& operator=(const SharedI2c1PollGuard&) = delete;
+    bool acquired() const { return acquired_; }
+
+private:
+    bool acquired_ = false;
+};
+
+class SharedI2c1AccessGuard {
+public:
+    SharedI2c1AccessGuard();
+    ~SharedI2c1AccessGuard();
+    SharedI2c1AccessGuard(const SharedI2c1AccessGuard&) = delete;
+    SharedI2c1AccessGuard& operator=(const SharedI2c1AccessGuard&) = delete;
+};
+
 // Returns true when within the 3 s post-init tap boot guard window.
 bool IsInTouchBootGuard();
 

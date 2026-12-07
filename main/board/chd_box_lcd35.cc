@@ -350,7 +350,15 @@ private:
             return;
         }
         int16_t ax = 0, ay = 0, az = 0;
-        if (!imu_.ReadAccelMg(&ax, &ay, &az)) {
+        bool imu_read_ok = false;
+        {
+            SharedI2c1PollGuard i2c_guard;
+            if (!i2c_guard.acquired()) {
+                return;
+            }
+            imu_read_ok = imu_.ReadAccelMg(&ax, &ay, &az);
+        }
+        if (!imu_read_ok) {
             if (++imu_err_streak_ >= 3) {
                 imu_err_streak_ = 0;
                 imu_backoff_until_ms_ = now_ms + 5000LL;
@@ -420,7 +428,12 @@ private:
             // populates non-zero registers; wait for a genuine gravity reading (>= 200 mg)
             // instead of breaking early on (0, 0, 0) and falling back to stale NVS rot_180.
             for (int i = 0; i < 10; ++i) {
-                if (imu_.ReadAccelMg(&ax, &ay, &az)) {
+                bool read_ok = false;
+                {
+                    SharedI2c1AccessGuard i2c_guard;
+                    read_ok = imu_.ReadAccelMg(&ax, &ay, &az);
+                }
+                if (read_ok) {
                     const int32_t l1_mg = std::abs(static_cast<int32_t>(ax)) +
                                           std::abs(static_cast<int32_t>(ay)) +
                                           std::abs(static_cast<int32_t>(az));
