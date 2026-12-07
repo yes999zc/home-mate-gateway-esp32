@@ -7,7 +7,9 @@
 
 #include <atomic>
 #include <cstdint>
+#include <esp_event.h>
 #include <esp_http_server.h>
+#include <esp_timer.h>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -50,6 +52,8 @@ public:
 
 private:
     static void WifiEventHandler(void* arg, esp_event_base_t base, int32_t id, void* data);
+    static void ReconnectTimerCb(void* arg);
+    void ScheduleReconnect(uint32_t delay_ms);
     void StartPortalHttpServer();
     void StopPortalHttpServer();
 
@@ -62,6 +66,11 @@ private:
     std::atomic<bool> portal_active_{false};
     std::atomic<bool> portal_requested_{false};
     std::atomic<int> retry_count_{0};
+    std::atomic<uint32_t> reconnect_backoff_attempt_{0};
+    mutable std::mutex timer_mutex_;
+    esp_timer_handle_t reconnect_timer_ = nullptr;
+    esp_event_handler_instance_t wifi_event_instance_ = nullptr;
+    esp_event_handler_instance_t ip_event_instance_ = nullptr;
     httpd_handle_t httpd_ = nullptr;
     std::function<void(bool)> on_link_changed_;
     mutable std::mutex cfg_mutex_;

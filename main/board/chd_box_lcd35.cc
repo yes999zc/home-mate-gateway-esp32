@@ -6,12 +6,15 @@
 
 #ifdef CONFIG_HM_BOARD_CHD_BOX_LCD35
 
+#include <atomic>
 #include <button_gpio.h>
+#include <cmath>
 #include <cstdio>
 #include <driver/i2c_master.h>
 #include <esp_log.h>
 #include <esp_partition.h>
 #include <esp_system.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <iot_button.h>
@@ -21,11 +24,14 @@
 
 #include "board/box_audio_codec.h"
 #include "board/chd_box_config.h"
+#include "board/chd_camera.h"
 #include "board/icm42607.h"
 #include "board/power_manager.h"
 #include "phase_b_display.h"
+#include "protocol/northbound_frames.h"
 #include "spi_lcd_panel.h"
 #include "touch_ft6336.h"
+#include "ui/five_screen_state.h"
 
 namespace hm {
 
@@ -54,6 +60,8 @@ public:
                  static_cast<int>(esp_reset_reason()));
 
         InitI2c();
+        // Probe camera strictly BEFORE ICM-42607 IMU init on shared I2C1.
+        InitCamera();
         const bool imu_ok = imu_.Init(i2c_bus_);
         InitDisplayAndTouch();
         InitRotation(imu_ok);
@@ -68,7 +76,7 @@ public:
     bool SupportsFullDuplex() const override { return true; }
 
     std::vector<std::string> Capabilities() const override {
-        return {
+        std::vector<std::string> caps = {
             "audio_in",
             "audio_out",
             "play_stream",
@@ -76,17 +84,163 @@ public:
             "display_image",
             "gateway_vad",
         };
+        if (camera_.ready()) {
+            caps.emplace_back(kCameraCapability);
+        }
+        return caps;
     }
 
     AudioCodec* GetAudioCodec() override { return codec_.get(); }
     DisplayInterface* GetDisplay() override { return display_.get(); }
 
-    void PersistRotation(bool rotated) override { SaveRotationNvs(rotated); }
+    void PersistRotation(bool rotated) override { SaveU8Nvs("rot_180", rotated ? 1 : 0); }
+    uint8_t LoadSavedPage() const override { return saved_page_; }
+    void PersistPage(uint8_t page) override {
+        const uint8_t clean = static_cast<uint8_t>(SanitizeFiveScreenPage(page));
+        saved_page_ = clean;
+        SaveU8Nvs("ui_page", clean);
+    }
+    void PersistBrightness(uint8_t pct) override {
+        SaveU8Nvs("bl_pct", BacklightPowerPolicy::SanitizeNvsBrightness(pct));
+    }
+    void PersistCameraFlip(bool flipped) override { SaveU8Nvs("cam_flip", flipped ? 1 : 0); }
+
     bool HasBattery() const override { return power_ != nullptr && power_->HasValidReading(); }
     uint8_t GetBatteryLevel() const override { return power_ ? power_->GetBatteryLevel() : 0; }
     bool IsCharging() const override { return power_ && power_->IsCharging(); }
 
+    bool HasCamera() const override { return camera_.ready(); }
+    bool CaptureCameraJpeg(uint32_t max_width,
+                           uint8_t quality,
+                           std::vector<uint8_t>* out_jpeg,
+                           uint16_t* out_w,
+                           uint16_t* out_h,
+                           std::string* out_err = nullptr) override {
+        return camera_.CaptureJpeg(max_width, quality, out_jpeg, out_w, out_h, out_err);
+    }
+    bool IsCameraFlipped() const override { return camera_.is_flipped(); }
+    bool SetCameraFlipped(bool flipped) override { return camera_.SetFlipped(flipped); }
+    std::string CameraSensorName() const override { return camera_.sensor_name(); }
+
+    void CycleBrightness() override {
+        uint8_t next = BacklightPowerPolicy::kDefaultBrightnessPct;
+        {
+            std::lock_guard<std::mutex> lock(bl_mutex_);
+            next = backlight_policy_.CycleBrightness(NowMs());
+            bl_dimmed_.store(backlight_policy_.is_dimmed(), std::memory_order_relaxed);
+        }
+        if (panel_) {
+            panel_->SetBrightness(next);
+        }
+        if (display_) {
+            display_->SetBacklightState(next, false);
+            display_->ShowNotification("亮度 " + std::to_string(next) + "%");
+        }
+        if (callbacks_.on_brightness_persist) {
+            callbacks_.on_brightness_persist(next);
+        }
+    }
+
+    void SetBrightness(int percent) override {
+        uint8_t eff = BacklightPowerPolicy::kDefaultBrightnessPct;
+        bool dimmed = false;
+        {
+            std::lock_guard<std::mutex> lock(bl_mutex_);
+            backlight_policy_.SetUserBrightness(percent, NowMs());
+            eff = backlight_policy_.effective_brightness_pct();
+            dimmed = backlight_policy_.is_dimmed();
+            bl_dimmed_.store(dimmed, std::memory_order_relaxed);
+        }
+        if (panel_) {
+            panel_->SetBrightness(eff);
+        }
+        if (display_) {
+            display_->SetBacklightState(eff, dimmed);
+        }
+    }
+
+    int GetBrightness() const override {
+        std::lock_guard<std::mutex> lock(bl_mutex_);
+        return static_cast<int>(backlight_policy_.effective_brightness_pct());
+    }
+
+    void NotifyUserActivity() override {
+        bool restored = false;
+        uint8_t eff = BacklightPowerPolicy::kDefaultBrightnessPct;
+        {
+            std::lock_guard<std::mutex> lock(bl_mutex_);
+            restored = backlight_policy_.OnUserActivity(NowMs());
+            eff = backlight_policy_.effective_brightness_pct();
+            bl_dimmed_.store(backlight_policy_.is_dimmed(), std::memory_order_relaxed);
+        }
+        if (restored) {
+            if (panel_) {
+                panel_->SetBrightness(eff);
+            }
+            if (display_) {
+                display_->SetBacklightState(eff, false);
+            }
+        }
+    }
+
+    void TickPowerPolicy() override {
+        const bool has_bat = HasBattery();
+        const bool chg_or_usb =
+            (power_ != nullptr) && (power_->IsCharging() || power_->RawChargingPinActive());
+        bool changed = false;
+        uint8_t eff = BacklightPowerPolicy::kDefaultBrightnessPct;
+        bool dimmed = false;
+        {
+            std::lock_guard<std::mutex> lock(bl_mutex_);
+            changed = backlight_policy_.Tick(has_bat, chg_or_usb, NowMs());
+            eff = backlight_policy_.effective_brightness_pct();
+            dimmed = backlight_policy_.is_dimmed();
+            bl_dimmed_.store(dimmed, std::memory_order_relaxed);
+        }
+        if (changed) {
+            if (panel_) {
+                panel_->SetBrightness(eff);
+            }
+            if (display_) {
+                display_->SetBacklightState(eff, dimmed);
+            }
+            ESP_LOGI(kTag, "Backlight power policy -> %u%% (dimmed=%d)",
+                     static_cast<unsigned>(eff), dimmed ? 1 : 0);
+        }
+    }
+
 private:
+    static uint64_t NowMs() {
+        const int64_t us = esp_timer_get_time();
+        return (us > 0) ? static_cast<uint64_t>(us / 1000LL) : 0ULL;
+    }
+
+    static uint8_t LoadU8Nvs(const char* key, uint8_t default_val) {
+        nvs_handle_t h = 0;
+        if (nvs_open("hm_gw", NVS_READONLY, &h) != ESP_OK) {
+            return default_val;
+        }
+        uint8_t val = default_val;
+        nvs_get_u8(h, key, &val);
+        nvs_close(h);
+        return val;
+    }
+
+    static void SaveU8Nvs(const char* key, uint8_t val) {
+        nvs_handle_t h = 0;
+        if (nvs_open("hm_gw", NVS_READWRITE, &h) != ESP_OK) {
+            return;
+        }
+        nvs_set_u8(h, key, val);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+
+    void InitCamera() {
+        const bool cam_flip = LoadU8Nvs("cam_flip", 0) != 0;
+        const bool initial_rot = LoadU8Nvs("rot_180", 1) != 0;
+        camera_.Init(cam_flip, initial_rot);
+    }
     void InitI2c() {
         i2c_master_bus_config_t cfg = {};
         cfg.i2c_port = static_cast<i2c_port_t>(1);
@@ -133,8 +287,19 @@ private:
         lcd.invert_color = true;
         lcd.rgb_order = LCD_RGB_ELEMENT_ORDER_BGR;
 
+        const uint8_t saved_bl = LoadU8Nvs("bl_pct", BacklightPowerPolicy::kDefaultBrightnessPct);
+        saved_page_ = static_cast<uint8_t>(SanitizeFiveScreenPage(LoadU8Nvs("ui_page", 0)));
+        uint8_t eff_bl = BacklightPowerPolicy::kDefaultBrightnessPct;
+        {
+            std::lock_guard<std::mutex> lock(bl_mutex_);
+            backlight_policy_.RestoreFromNvs(saved_bl, NowMs());
+            eff_bl = backlight_policy_.effective_brightness_pct();
+            bl_dimmed_.store(false, std::memory_order_relaxed);
+        }
+
         panel_ = std::make_unique<SpiLcdPanel>();
         if (panel_->Init(lcd)) {
+            panel_->SetBrightness(eff_bl);
             display_ = std::make_unique<PhaseBDisplay>(panel_.get());
             display_->Init();
             display_->SetOnMuteToggle([this]() {
@@ -143,6 +308,27 @@ private:
             display_->SetOnActionTap([this]() {
                 if (callbacks_.on_action_press) callbacks_.on_action_press();
             });
+            display_->SetOnTouchActivity([this]() {
+                if (callbacks_.on_touch_activity) callbacks_.on_touch_activity();
+            });
+            display_->SetOnPageChanged([this](uint8_t page) {
+                if (callbacks_.on_page_persist) callbacks_.on_page_persist(page);
+            });
+            display_->SetOnCameraCapturePressed([this]() {
+                if (callbacks_.on_camera_capture_press) callbacks_.on_camera_capture_press();
+            });
+            display_->SetOnBrightnessCycle([this]() {
+                if (callbacks_.on_brightness_cycle) callbacks_.on_brightness_cycle();
+            });
+            display_->SetOnVolumeStep([this](int delta) {
+                if (callbacks_.on_volume_step) callbacks_.on_volume_step(delta);
+            });
+            display_->SetOnCameraFlipToggled([this](bool flipped) {
+                if (callbacks_.on_camera_flip_persist) callbacks_.on_camera_flip_persist(flipped);
+            });
+            display_->SetOnShakeDetected([this]() {
+                if (callbacks_.on_touch_activity) callbacks_.on_touch_activity();
+            });
             InitChdTouch(i2c_bus_, panel_->lv_display(), chd_pins::kLcdWidth, chd_pins::kLcdHeight,
                          chd_pins::kTouchInt);
         }
@@ -150,60 +336,73 @@ private:
 
     void PollImuRotation() {
         if (!imu_.ready()) return;
-        {
-            std::lock_guard<std::mutex> lock(rot_mutex_);
-            if (rot_ctrl_.mode() != ScreenRotationMode::kAuto) return;
+
+        if (display_) {
+            const bool want_fast = display_->WantsFastImuPolling();
+            if (want_fast != imu_fast_polling_) {
+                imu_fast_polling_ = want_fast;
+                display_->SetRotationTimerPeriodMs(want_fast ? 40U : 500U);
+            }
         }
-        if (imu_backoff_ticks_ > 0) {
-            --imu_backoff_ticks_;
+
+        const int64_t now_ms = esp_timer_get_time() / 1000;
+        if (now_ms < imu_backoff_until_ms_) {
             return;
         }
         int16_t ax = 0, ay = 0, az = 0;
         if (!imu_.ReadAccelMg(&ax, &ay, &az)) {
             if (++imu_err_streak_ >= 3) {
                 imu_err_streak_ = 0;
-                imu_backoff_ticks_ = 10;  // 10 x 500 ms = 5 s cooldown
+                imu_backoff_until_ms_ = now_ms + 5000LL;
                 TryResetSharedI2cBus("imu", imu_.last_err());
             }
             return;
         }
         imu_err_streak_ = 0;
-        bool changed = false;
-        bool rotated = false;
+
+        // Wake dimmed backlight on shake spike without touching NVS/display locks here.
+        const float fax = static_cast<float>(ax);
+        const float fay = static_cast<float>(ay);
+        const float faz = static_cast<float>(az);
+        const float mag = std::sqrt(fax * fax + fay * fay + faz * faz);
+        if (std::fabs(mag - 1000.0f) >
+            static_cast<float>(XiaoRuiPersonaController::kShakeDeltaMgThreshold)) {
+            if (bl_dimmed_.load(std::memory_order_relaxed) && callbacks_.on_touch_activity) {
+                callbacks_.on_touch_activity();
+            }
+        }
+
+        bool cur_rot = false;
         {
             std::lock_guard<std::mutex> lock(rot_mutex_);
-            changed = rot_ctrl_.UpdateAccel(ax, ay, az);
-            rotated = rot_ctrl_.rotated_180();
+            cur_rot = rot_ctrl_.rotated_180();
         }
-        if (changed && display_) {
-            display_->SetRotated180(rotated);
-            // Defer blocking Flash NVS write off the LVGL timer task onto app main task.
-            if (callbacks_.on_rotation_persist) {
-                callbacks_.on_rotation_persist(rotated);
+        if (display_) {
+            display_->OnImuAccelSample(ax, ay, az, cur_rot, static_cast<uint64_t>(now_ms));
+        }
+
+        const bool lock_rot = display_ && display_->ShouldLockAutoRotation();
+        if (!lock_rot && (now_ms - last_rot_check_ms_ >= 500LL)) {
+            last_rot_check_ms_ = now_ms;
+            bool changed = false;
+            bool rotated = cur_rot;
+            {
+                std::lock_guard<std::mutex> lock(rot_mutex_);
+                if (rot_ctrl_.mode() == ScreenRotationMode::kAuto) {
+                    changed = rot_ctrl_.UpdateAccel(ax, ay, az);
+                    rotated = rot_ctrl_.rotated_180();
+                }
             }
-            ESP_LOGI(kTag, "IMU auto-rotated screen -> %d deg", rotated ? 180 : 0);
+            if (changed && display_) {
+                camera_.SetScreenRotated180(rotated);
+                display_->SetRotated180(rotated);
+                // Defer blocking Flash NVS write off the LVGL timer task onto app main task.
+                if (callbacks_.on_rotation_persist) {
+                    callbacks_.on_rotation_persist(rotated);
+                }
+                ESP_LOGI(kTag, "IMU auto-rotated screen -> %d deg", rotated ? 180 : 0);
+            }
         }
-    }
-
-    static bool LoadRotationNvs(bool default_rot) {
-        nvs_handle_t h = 0;
-        if (nvs_open("hm_gw", NVS_READONLY, &h) != ESP_OK) {
-            return default_rot;
-        }
-        uint8_t val = default_rot ? 1 : 0;
-        nvs_get_u8(h, "rot_180", &val);
-        nvs_close(h);
-        return val != 0;
-    }
-
-    static void SaveRotationNvs(bool rotated) {
-        nvs_handle_t h = 0;
-        if (nvs_open("hm_gw", NVS_READWRITE, &h) != ESP_OK) {
-            return;
-        }
-        nvs_set_u8(h, "rot_180", rotated ? 1 : 0);
-        nvs_commit(h);
-        nvs_close(h);
     }
 
     void InitRotation(bool imu_ok) {
@@ -212,15 +411,23 @@ private:
         cfg.rotated180_when_positive = false;
         cfg.tilt_threshold_mg = 500;
         cfg.debounce_samples = 2;  // 2 x 500 ms = 1 s steady hold
-        cfg.default_rotated_180 = LoadRotationNvs(true);
+        cfg.default_rotated_180 = (LoadU8Nvs("rot_180", 1) != 0);
 
         int16_t ax = 0, ay = 0, az = 0;
         bool have_sample = false;
         if (imu_ok) {
-            for (int i = 0; i < 5; ++i) {
+            // On cold boot ICM42607 takes ~25-45 ms before first 50 Hz accel conversion
+            // populates non-zero registers; wait for a genuine gravity reading (>= 200 mg)
+            // instead of breaking early on (0, 0, 0) and falling back to stale NVS rot_180.
+            for (int i = 0; i < 10; ++i) {
                 if (imu_.ReadAccelMg(&ax, &ay, &az)) {
-                    have_sample = true;
-                    break;
+                    const int32_t l1_mg = std::abs(static_cast<int32_t>(ax)) +
+                                          std::abs(static_cast<int32_t>(ay)) +
+                                          std::abs(static_cast<int32_t>(az));
+                    if (l1_mg >= 200) {
+                        have_sample = true;
+                        break;
+                    }
                 }
                 vTaskDelay(pdMS_TO_TICKS(15));
             }
@@ -232,6 +439,7 @@ private:
             if (have_sample) rot_ctrl_.SeedFromAccel(ax, ay, az);
             initial_rot = rot_ctrl_.rotated_180();
         }
+        camera_.SetScreenRotated180(initial_rot);
         ESP_LOGI(kTag, "Rotation init: angle=%d imu=%d sample=%d accel=(%d,%d,%d) mg",
                  initial_rot ? 180 : 0, imu_ok ? 1 : 0, have_sample ? 1 : 0, ax, ay, az);
         if (display_) {
@@ -257,7 +465,7 @@ private:
             ES7210_CODEC_DEFAULT_ADDR,
             true,
             CONFIG_HM_CHD_DEFAULT_VOLUME,
-            CONFIG_HM_CHD_DEFAULT_VOLUME);
+            100);
     }
 
     void InitPowerManager() {
@@ -290,6 +498,17 @@ private:
                 },
                 this);
             iot_button_register_cb(
+                boot_btn_, BUTTON_DOUBLE_CLICK, nullptr,
+                [](void* /*handle*/, void* usr) {
+                    auto* self = static_cast<ChdBoxLcd35Board*>(usr);
+                    if (self->camera_.ready() && self->callbacks_.on_camera_capture_press) {
+                        self->callbacks_.on_camera_capture_press();
+                    } else if (self->callbacks_.on_mute_toggle) {
+                        self->callbacks_.on_mute_toggle();
+                    }
+                },
+                this);
+            iot_button_register_cb(
                 boot_btn_, BUTTON_LONG_PRESS_START, nullptr,
                 [](void* /*handle*/, void* usr) {
                     auto* self = static_cast<ChdBoxLcd35Board*>(usr);
@@ -305,13 +524,20 @@ private:
 
     BoardCallbacks callbacks_;
     i2c_master_bus_handle_t i2c_bus_ = nullptr;
+    ChdCamera camera_;
     std::unique_ptr<SpiLcdPanel> panel_;
     std::unique_ptr<PhaseBDisplay> display_;
     std::unique_ptr<BoxAudioCodec> codec_;
     std::unique_ptr<PowerManager> power_;
     Icm42607 imu_;
     uint8_t imu_err_streak_ = 0;
-    uint8_t imu_backoff_ticks_ = 0;
+    int64_t imu_backoff_until_ms_ = 0;
+    int64_t last_rot_check_ms_ = 0;
+    bool imu_fast_polling_ = false;
+    uint8_t saved_page_ = 0;
+    mutable std::mutex bl_mutex_;
+    BacklightPowerPolicy backlight_policy_;
+    std::atomic<bool> bl_dimmed_{false};
     std::mutex rot_mutex_;
     ScreenRotationController rot_ctrl_{ScreenRotationController::Config{}};
     button_handle_t boot_btn_ = nullptr;

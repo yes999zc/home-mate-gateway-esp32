@@ -95,30 +95,37 @@ size_t MemIn(JDEC* jd, uint8_t* buff, size_t ndata) {
     return n;
 }
 
-int MemOut(JDEC* jd, void* bitmap, JRECT* rect) {
+int MemOutScaled(JDEC* jd, void* bitmap, JRECT* rect) {
     auto* ctx = static_cast<JpegCtx*>(jd->device);
     if (!ctx || !ctx->dst || !bitmap || !rect) return 0;
-    hm::BlitTjpgdBgr888RectToRgb565(static_cast<const uint8_t*>(bitmap), rect->left, rect->top,
-                                    rect->right, rect->bottom, ctx->dst, ctx->w, ctx->h);
+    hm::BlitTjpgdBgr888RectScaledToRgb565(
+        static_cast<const uint8_t*>(bitmap), rect->left, rect->top, rect->right, rect->bottom,
+        jd->width, jd->height, ctx->dst, ctx->w, ctx->h);
     return 1;
 }
 
 bool DecodeJpeg(const std::vector<uint8_t>& bytes, uint32_t* out_w, uint32_t* out_h,
-                std::vector<uint16_t>* out_rgb565) {
-    const hm::ValidatedImage meta = hm::ValidateDisplayImage(bytes.data(), bytes.size());
+                std::vector<uint16_t>* out_rgb565,
+                uint32_t max_w = hm::kDisplayImageMaxWidth,
+                uint32_t max_h = hm::kDisplayImageMaxHeight) {
+    const hm::ValidatedImage meta = hm::ValidateDisplayImage(bytes.data(), bytes.size(), max_w, max_h);
     if (!meta.ok || meta.format != hm::ImageFormat::kJpegBaseline) return false;
     std::vector<uint8_t> workbuf(4096);
     JpegCtx ctx{bytes.data(), bytes.size(), 0, nullptr, 0, 0};
     JDEC jd = {};
     if (jd_prepare(&jd, MemIn, workbuf.data(), workbuf.size(), &ctx) != JDR_OK) return false;
     if (jd.width != meta.width || jd.height != meta.height) return false;
-    out_rgb565->assign(static_cast<size_t>(jd.width) * jd.height, 0);
+    uint32_t dst_w = 0, dst_h = 0;
+    hm::ComputeContainTargetSize(jd.width, jd.height, hm::kDisplayImageMaxWidth,
+                                 hm::kDisplayImageMaxHeight, &dst_w, &dst_h);
+    if (dst_w == 0 || dst_h == 0) return false;
+    out_rgb565->assign(static_cast<size_t>(dst_w) * dst_h, 0);
     ctx.dst = out_rgb565->data();
-    ctx.w = jd.width;
-    ctx.h = jd.height;
-    if (jd_decomp(&jd, MemOut, 0) != JDR_OK) return false;
-    *out_w = jd.width;
-    *out_h = jd.height;
+    ctx.w = dst_w;
+    ctx.h = dst_h;
+    if (jd_decomp(&jd, MemOutScaled, 0) != JDR_OK) return false;
+    *out_w = dst_w;
+    *out_h = dst_h;
     return true;
 }
 
@@ -143,12 +150,31 @@ void AssertRgb565Near(uint16_t px, uint8_t er, uint8_t eg, uint8_t eb, int tol) 
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
-    // 1. Exact RGB565 bit packing
+    // 1. Exact RGB565 bit packing & Bayer dither endpoint/grid preservation
     assert(hm::PackRgb565(255, 0, 0) == 0xF800U);
     assert(hm::PackRgb565(0, 255, 0) == 0x07E0U);
     assert(hm::PackRgb565(0, 0, 255) == 0x001FU);
     assert(hm::PackRgb565(255, 255, 255) == 0xFFFFU);
     assert(hm::PackRgb565(0, 0, 0) == 0x0000U);
+    for (uint32_t y = 0; y < 4; ++y) {
+        for (uint32_t x = 0; x < 4; ++x) {
+            assert(hm::PackRgb565Dithered(0, 0, 0, x, y) == 0x0000U);
+            assert(hm::PackRgb565Dithered(255, 255, 255, x, y) == 0xFFFFU);
+            assert(hm::PackRgb565Dithered(128, 64, 32, x, y) == hm::PackRgb565(128, 64, 32));
+        }
+    }
+    // Mid-step gradient value (R=132 = 16*8 + 4) produces both 16 and 17 across the 4x4 Bayer tile
+    {
+        bool saw_lo = false, saw_hi = false;
+        for (uint32_t y = 0; y < 4; ++y) {
+            for (uint32_t x = 0; x < 4; ++x) {
+                const uint16_t r5 = (hm::PackRgb565Dithered(132, 0, 0, x, y) >> 11) & 0x1FU;
+                if (r5 == 16U) saw_lo = true;
+                if (r5 == 17U) saw_hi = true;
+            }
+        }
+        assert(saw_lo && saw_hi);
+    }
 
     // 2. RGBA8888 -> RGB565 alpha compositing on black backdrop (including odd width)
     {
@@ -178,14 +204,42 @@ int main(int argc, char** argv) {
         assert(dst[0] == 0xF800U);
     }
 
-    // 4. Bounded contain scaling
+    // 4. Bounded contain scaling & RGB565A8 planar conversion
     assert(hm::ComputeContainImageScale(480, 320, 480, 320) == 256U);
     assert(hm::ComputeContainImageScale(480, 320, 240, 160) == 512U);
     assert(hm::ComputeContainImageScale(240, 240, 480, 320) == 128U);
     assert(hm::ComputeContainImageScale(480, 320, 1, 1) == 4096U);  // clamped (never 81920!)
 
+    {
+        uint32_t tw = 0, th = 0;
+        hm::ComputeContainTargetSize(640, 480, 480, 320, &tw, &th);
+        assert(tw == 426 && th == 320);
+        hm::ComputeContainTargetSize(1024, 512, 480, 320, &tw, &th);
+        assert(tw == 480 && th == 240);
+        hm::ComputeContainTargetSize(320, 240, 480, 320, &tw, &th);
+        assert(tw == 320 && th == 240);
+    }
+
+    {
+        // 3x2 RGBA with padded 16-byte stride -> planar RGB565A8 (12 B color + 6 B alpha)
+        const uint8_t rgba_padded[2 * 16] = {
+            255, 0,   0,   255,   0, 255, 0,   128,   0, 0, 255, 0,    99, 99, 99, 99,
+            255, 255, 255, 200,   0, 0,   0,   1,     128, 64, 32, 64,  88, 88, 88, 88,
+        };
+        uint8_t out_a8[3 * 2 * 3] = {};
+        hm::ConvertRgba8888ToRgb565A8(rgba_padded, 3, 2, 16, out_a8);
+        const uint16_t* rgb = reinterpret_cast<const uint16_t*>(out_a8);
+        const uint8_t* alpha = out_a8 + 3 * 2 * 2;
+        assert(rgb[0] == 0xF800U && alpha[0] == 255U);
+        assert(rgb[1] == 0x07E0U && alpha[1] == 128U);  // non-premultiplied RGB565!
+        assert(rgb[2] == 0x001FU && alpha[2] == 0U);
+        assert(rgb[3] == 0xFFFFU && alpha[3] == 200U);
+        assert(rgb[4] == 0x0000U && alpha[4] == 1U);
+        assert(rgb[5] == hm::PackRgb565(128, 64, 32) && alpha[5] == 64U);
+    }
+
 #ifdef HM_TEST_WITH_TJPGD
-    if (argc >= 5) {
+    if (argc >= 6) {
         // 5. Real LVGL 9.5 tjpgd Baseline JPEG decoding (verifies exact BGR->RGB565 channel order!)
         uint32_t w = 0, h = 0;
         std::vector<uint16_t> px;
@@ -212,6 +266,15 @@ int main(int argc, char** argv) {
         // Truncated / corrupt-body JPEG MUST be rejected cleanly without crash
         auto corrupt_jpg = ReadFile(argv[4]);
         assert(!DecodeJpeg(corrupt_jpg, &w, &h, &px));
+
+        // VGA 640x480 camera shutter preview: rejected at default 480x320, downscaled to 426x320 at 2048x2048
+        auto vga_jpg = ReadFile(argv[5]);
+        assert(!DecodeJpeg(vga_jpg, &w, &h, &px));
+        assert(DecodeJpeg(vga_jpg, &w, &h, &px, 2048, 2048));
+        assert(w == 426 && h == 320 && px.size() == 426 * 320);
+        AssertRgb565Near(px.front(), 0, 200, 120, 20);
+        AssertRgb565Near(px[px.size() / 2], 0, 200, 120, 20);
+        AssertRgb565Near(px.back(), 0, 200, 120, 20);
 
         std::cout << "test_display_image_decoder (with real LVGL tjpgd): ALL PASSED\n";
         return 0;
@@ -271,12 +334,13 @@ def main() -> int:
             red = make_baseline_jpeg(tmp, "red_17x13", 17, 13, 255, 0, 0)
             green = make_baseline_jpeg(tmp, "green_32x24", 32, 24, 0, 255, 0)
             blue = make_baseline_jpeg(tmp, "blue_480x320", 480, 320, 0, 0, 255)
-            if red and green and blue:
+            vga = make_baseline_jpeg(tmp, "vga_640x480", 640, 480, 0, 200, 120)
+            if red and green and blue and vga:
                 corrupt = tmp / "corrupt.jpg"
                 raw = bytearray(red.read_bytes())
                 # Keep valid SOI + headers + SOS, truncate scan stream mid-MCU.
                 corrupt.write_bytes(bytes(raw[: max(24, len(raw) - 25)]))
-                args = [str(red), str(green), str(blue), str(corrupt)]
+                args = [str(red), str(green), str(blue), str(corrupt), str(vga)]
         else:
             cmd.extend([str(src), "-o", str(exe)])
 

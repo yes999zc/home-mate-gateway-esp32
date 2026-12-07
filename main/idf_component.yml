@@ -1,5 +1,5 @@
 ## Home Mate ESP32 Gateway — Minimal Official ESP-IDF 6.1 Dependencies
-## Zero xiaozhi-esp32 bloat: no Opus, no WebSocket, no 78/esp-wifi-connect, no camera.
+## Zero xiaozhi-esp32 bloat: no Opus, no WebSocket, no 78/esp-wifi-connect.
 dependencies:
   idf:
     version: '>=6.0.1'
@@ -8,3 +8,7 @@ dependencies:
   espressif/esp-sr: ==2.4.7
   espressif/button: ~4.2.1
   espressif/led_strip: ~3.0.3
+  espressif/esp32-camera:
+    version: ~2.1.8
+    rules:
+      - if: "$CONFIG{HM_BOARD_CHD_BOX_LCD35} == True"

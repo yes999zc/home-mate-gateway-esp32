@@ -164,6 +164,15 @@ int main() {
     assert(hm::ParseCoreFrame(dm_json, std::strlen(dm_json), &f));
     assert(f.type == hm::CoreFrameType::kDismissImage && f.task_id == "IMG-2");
 
+    const char* wx_json = R"({"type":"weather_set","temp_c":21.6,"code":61})";
+    assert(hm::ParseCoreFrame(wx_json, std::strlen(wx_json), &f));
+    assert(f.type == hm::CoreFrameType::kWeatherSet && f.weather_valid &&
+           f.weather_temp_c == 22 && f.weather_code == 61);
+
+    const char* wx_bad = R"({"type":"weather_set","temp_c":200,"code":0})";
+    assert(hm::ParseCoreFrame(wx_bad, std::strlen(wx_bad), &f));
+    assert(f.type == hm::CoreFrameType::kWeatherSet && !f.weather_valid);
+
     const char* unk_json = R"({"type":"future_frame_v3","foo":123})";
     assert(hm::ParseCoreFrame(unk_json, std::strlen(unk_json), &f));
     assert(f.type == hm::CoreFrameType::kUnknown);
@@ -391,6 +400,141 @@ int main() {
         assert(tok_ranked[1].host_ip == "192.0.2.12");
         assert(tok_ranked[2].host_ip == "192.0.2.14");
         assert(tok_ranked[3].host_ip == "192.0.2.10");
+
+        // Session unauthorized-host demotion: when stale NVS token fails on 192.0.2.11,
+        // subsequent reconnect immediately prefers exempt 192.0.2.12 and demotes 192.0.2.11 last.
+        const auto excl_ranked = hm::RankCoreCandidatesWithExclusions(
+            {closed, auth_only, open_exempt, auth_only_2}, true, {"192.0.2.11"});
+        assert(excl_ranked.size() == 4);
+        assert(excl_ranked[0].host_ip == "192.0.2.12");
+        assert(excl_ranked[1].host_ip == "192.0.2.14");
+        assert(excl_ranked[2].host_ip == "192.0.2.10");
+        assert(excl_ranked[3].host_ip == "192.0.2.11");
+
+        // Stale NVS token retry policy: retry once without token ONLY when Core is
+        // lan_gateway_exempt (or !auth_required) and rejected our provisioned token.
+        assert(hm::ShouldRetryWithoutAuthToken(open_exempt, true, true));
+        assert(!hm::ShouldRetryWithoutAuthToken(auth_only, true, true));
+        assert(!hm::ShouldRetryWithoutAuthToken(open_exempt, false, true));
+        assert(!hm::ShouldRetryWithoutAuthToken(open_exempt, true, false));
+    }
+
+    // 10. CameraCapture parsing & CameraFrame encoding
+    {
+        assert(std::string(hm::kCameraCapability) == "camera");
+        assert(hm::kCameraMaxJpegBytes == 98304U);
+        assert(hm::kCameraFrameMaxB64Bytes == 131072U);
+
+        // 10a. Explicit camera_capture
+        const char* cap_json =
+            R"({"type":"camera_capture","task_id":"cam-1","device":"esp32s3-aabbcc","max_width":800,"quality":16})";
+        assert(hm::ParseCoreFrame(cap_json, std::strlen(cap_json), &f));
+        assert(f.type == hm::CoreFrameType::kCameraCapture);
+        assert(f.task_id == "cam-1");
+        assert(f.device == "esp32s3-aabbcc");
+        assert(f.max_width == 800U);
+        assert(f.quality == 16U);
+
+        // 10b. Omitted max_width / quality -> defaults 640 / 12
+        const char* cap_def = R"({"type":"camera_capture","task_id":"cam-2","device":"esp32s3-aabbcc"})";
+        assert(hm::ParseCoreFrame(cap_def, std::strlen(cap_def), &f));
+        assert(f.type == hm::CoreFrameType::kCameraCapture);
+        assert(f.max_width == 640U && f.quality == 12U);
+
+        // 10c. Zero / negative / null / 1e30 -> defaults 640 / 12 without UB
+        const char* cap_bad_nums =
+            R"({"type":"camera_capture","task_id":"cam-3","device":"esp32s3-aabbcc","max_width":0,"quality":-10})";
+        assert(hm::ParseCoreFrame(cap_bad_nums, std::strlen(cap_bad_nums), &f));
+        assert(f.max_width == 640U && f.quality == 12U);
+
+        const char* cap_huge_null =
+            R"({"type":"camera_capture","task_id":"cam-4","device":"esp32s3-aabbcc","max_width":1e30,"quality":null})";
+        assert(hm::ParseCoreFrame(cap_huge_null, std::strlen(cap_huge_null), &f));
+        assert(f.max_width == 640U && f.quality == 12U);
+
+        // 10d. Clamping in uint64_t BEFORE narrowing (catches quality=300 wrapping to 44)
+        const char* cap_low =
+            R"({"type":"camera_capture","task_id":"cam-5","device":"esp32s3-aabbcc","max_width":32,"quality":1})";
+        assert(hm::ParseCoreFrame(cap_low, std::strlen(cap_low), &f));
+        assert(f.max_width == 160U && f.quality == 4U);
+
+        const char* cap_high =
+            R"({"type":"camera_capture","task_id":"cam-6","device":"esp32s3-aabbcc","max_width":99999,"quality":300})";
+        assert(hm::ParseCoreFrame(cap_high, std::strlen(cap_high), &f));
+        assert(f.max_width == 2048U && f.quality == 63U);
+
+        // 10e. Missing / wrong-type task_id and device -> empty strings, defaults 640 / 12
+        const char* cap_wrong = R"({"type":"camera_capture","task_id":123,"device":null})";
+        assert(hm::ParseCoreFrame(cap_wrong, std::strlen(cap_wrong), &f));
+        assert(f.type == hm::CoreFrameType::kCameraCapture);
+        assert(f.task_id.empty() && f.device.empty());
+        assert(f.max_width == 640U && f.quality == 12U);
+
+        // 10f. EncodeCameraFrame success with Baseline JPEG (jpg0)
+        std::string cf_ok = hm::EncodeCameraFrame("cam-1", "esp32s3-aabbcc", 320, 240,
+                                                  jpg0.data(), jpg0.size(), 1700000002000ULL);
+        root = cJSON_Parse(cf_ok.c_str());
+        assert(root != nullptr);
+        CheckFieldEq(root, "type", "camera_frame");
+        CheckFieldEq(root, "task_id", "cam-1");
+        CheckFieldEq(root, "device", "esp32s3-aabbcc");
+        CheckFieldEq(root, "format", "jpeg");
+        assert(cJSON_GetObjectItemCaseSensitive(root, "width")->valueint == 320);
+        assert(cJSON_GetObjectItemCaseSensitive(root, "height")->valueint == 240);
+        assert(static_cast<uint64_t>(cJSON_GetObjectItemCaseSensitive(root, "ts_ms")->valuedouble) ==
+               1700000002000ULL);
+        assert(cJSON_GetObjectItemCaseSensitive(root, "error") == nullptr);
+        std::vector<uint8_t> cf_dec;
+        assert(hm::Base64Decode(cJSON_GetObjectItemCaseSensitive(root, "image_b64")->valuestring,
+                                &cf_dec));
+        assert(cf_dec == jpg0);
+        cJSON_Delete(root);
+
+        // 10g. Exact 98304 B -> 131072 B Base64 ceiling passes
+        std::vector<uint8_t> max_jpg(98304, 0xAB);
+        std::string cf_max = hm::EncodeCameraFrame("cam-max", "esp32s3-aabbcc", 640, 480,
+                                                   max_jpg.data(), max_jpg.size(), 1700000003000ULL);
+        root = cJSON_Parse(cf_max.c_str());
+        assert(root != nullptr);
+        assert(cJSON_GetObjectItemCaseSensitive(root, "error") == nullptr);
+        const cJSON* b64_item = cJSON_GetObjectItemCaseSensitive(root, "image_b64");
+        assert(cJSON_IsString(b64_item) && std::strlen(b64_item->valuestring) == 131072U);
+        cJSON_Delete(root);
+
+        // 10h. Oversized 98305 B -> error, image_b64 omitted, width=0, height=0
+        std::vector<uint8_t> over_jpg(98305, 0xAB);
+        std::string cf_over = hm::EncodeCameraFrame("cam-over", "esp32s3-aabbcc", 640, 480,
+                                                    over_jpg.data(), over_jpg.size(), 1700000004000ULL);
+        root = cJSON_Parse(cf_over.c_str());
+        assert(root != nullptr);
+        CheckFieldEq(root, "error", "frame_too_large");
+        assert(cJSON_GetObjectItemCaseSensitive(root, "image_b64") == nullptr);
+        assert(cJSON_GetObjectItemCaseSensitive(root, "width")->valueint == 0);
+        assert(cJSON_GetObjectItemCaseSensitive(root, "height")->valueint == 0);
+        cJSON_Delete(root);
+
+        // 10i. Explicit error omits image_b64, width=0, height=0
+        std::string cf_err = hm::EncodeCameraFrame("cam-err", "esp32s3-aabbcc", 640, 480,
+                                                   jpg0.data(), jpg0.size(), 1700000005000ULL,
+                                                   std::string("camera_not_ready"));
+        root = cJSON_Parse(cf_err.c_str());
+        assert(root != nullptr);
+        CheckFieldEq(root, "error", "camera_not_ready");
+        assert(cJSON_GetObjectItemCaseSensitive(root, "image_b64") == nullptr);
+        assert(cJSON_GetObjectItemCaseSensitive(root, "width")->valueint == 0);
+        assert(cJSON_GetObjectItemCaseSensitive(root, "height")->valueint == 0);
+        cJSON_Delete(root);
+
+        // 10j. Empty JPEG omits image_b64, emits empty_jpeg
+        std::string cf_empty = hm::EncodeCameraFrame("cam-empty", "esp32s3-aabbcc", 640, 480,
+                                                     nullptr, 0, 1700000006000ULL);
+        root = cJSON_Parse(cf_empty.c_str());
+        assert(root != nullptr);
+        CheckFieldEq(root, "error", "empty_jpeg");
+        assert(cJSON_GetObjectItemCaseSensitive(root, "image_b64") == nullptr);
+        assert(cJSON_GetObjectItemCaseSensitive(root, "width")->valueint == 0);
+        assert(cJSON_GetObjectItemCaseSensitive(root, "height")->valueint == 0);
+        cJSON_Delete(root);
     }
 
     std::cout << "test_northbound_contract: ALL PASSED\n";

@@ -16,7 +16,7 @@ jobs:
         board:
           - name: chd-esp32s3-box-lcd35
             defaults: "sdkconfig.defaults;boards/chd-esp32s3-box-lcd35.defaults"
-            max_bytes: 2097152
+            max_bytes: 3145728
             headless: false
           - name: xingzhi-cube-1.54tft
             defaults: "sdkconfig.defaults;boards/xingzhi-cube-1.54tft.defaults"
@@ -27,9 +27,11 @@ jobs:
             max_bytes: 1677721
             headless: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build ${{ matrix.board.name }}
         shell: bash
+        env:
+          HM_HEADLESS_BUILD: ${{ matrix.board.headless && '1' || '0' }}
         run: |
           source "${IDF_PATH:-/opt/esp/idf}/export.sh"
           idf.py -B "build-${{ matrix.board.name }}" \

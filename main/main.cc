@@ -2,10 +2,16 @@
 // Home Mate ESP32-S3 Gateway — Application Entry & Northbound v2 Orchestrator.
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_ota_ops.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -14,13 +20,16 @@
 #include <nvs_flash.h>
 #include <string>
 #include <sys/time.h>
+#include <vector>
 
 #include "audio/audio_pipeline.h"
 #include "board/assets_partition.h"
 #include "board/board.h"
+#include "net/weather_fetcher.h"
 #include "net/wifi_provisioning.h"
 #include "protocol/clock_sync.h"
 #include "protocol/discovery.h"
+#include "protocol/image_validator.h"
 #include "protocol/northbound_client.h"
 #include "protocol/northbound_frames.h"
 #include "ui/ui_log.h"
@@ -34,9 +43,40 @@ using hm::UiLogSource;
 constexpr const char* kTag = "HM_MAIN";
 constexpr const char* kEsp32ProfileVersion = "esp32s3-afe-v1";
 
+void ConfirmOtaAppValidIfPending() {
+    const esp_partition_t* running = esp_ota_get_running_partition();
+    if (running == nullptr) {
+        ESP_LOGI(kTag, "OTA state check skipped: no running partition descriptor");
+        return;
+    }
+    esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
+    const esp_err_t state_err = esp_ota_get_state_partition(running, &ota_state);
+    if (state_err == ESP_OK && ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
+        const esp_err_t confirm_err = esp_ota_mark_app_valid_cancel_rollback();
+        if (confirm_err == ESP_OK) {
+            ESP_LOGI(kTag, "OTA image confirmed valid on '%s' (rollback cancelled)",
+                     running->label);
+        } else {
+            ESP_LOGW(kTag, "OTA confirm valid failed on '%s': %s", running->label,
+                     esp_err_to_name(confirm_err));
+        }
+    } else if (state_err == ESP_OK) {
+        ESP_LOGI(kTag, "OTA image on '%s' already valid/non-pending (state=%d)",
+                 running->label, static_cast<int>(ota_state));
+    } else {
+        ESP_LOGI(kTag, "Non-OTA/blank otadata boot on '%s' (%s); rollback confirm skipped",
+                 running->label, esp_err_to_name(state_err));
+    }
+}
+
 class GatewayApp {
 public:
     void Run() {
+        // Default local timezone to China Standard Time (UTC+8) so localtime_r() matches
+        // wall-clock display after Core projects UTC epoch via TimeSet.
+        setenv("TZ", "CST-8", 1);
+        tzset();
+
         esp_err_t ret = nvs_flash_init();
         if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
             ESP_ERROR_CHECK(nvs_flash_erase());
@@ -66,12 +106,45 @@ public:
             pending_rotation_persist_.store(rotated ? 1 : 0, std::memory_order_release);
             EnqueueAction(UiActionKind::kPersistRotation, rotated ? 1 : 0);
         };
+        bcb.on_camera_capture_press = [this]() {
+            EnqueueAction(UiActionKind::kCameraCapturePress, 0);
+        };
+        bcb.on_touch_activity = [this]() { NotifyActivityAsync(); };
+        bcb.on_page_persist = [this](uint8_t page) {
+            pending_page_persist_.store(static_cast<int>(page), std::memory_order_release);
+            EnqueueAction(UiActionKind::kPersistPage, static_cast<int>(page));
+        };
+        bcb.on_brightness_persist = [this](uint8_t pct) {
+            pending_brightness_persist_.store(static_cast<int>(pct), std::memory_order_release);
+            EnqueueAction(UiActionKind::kPersistBrightness, static_cast<int>(pct));
+        };
+        bcb.on_camera_flip_persist = [this](bool flipped) {
+            pending_cam_flip_persist_.store(flipped ? 1 : 0, std::memory_order_release);
+            EnqueueAction(UiActionKind::kPersistCameraFlip, flipped ? 1 : 0);
+        };
         board_->Init(std::move(bcb));
+
+        if (board_->HasCamera()) {
+            cam_queue_ = xQueueCreate(2, sizeof(CameraCaptureRequest));
+            if (cam_queue_ != nullptr) {
+                xTaskCreatePinnedToCore(CameraTaskEntry, "hm_cam", 8192, this, 3, nullptr, 0);
+            }
+        }
 
         if (auto* disp = board_->GetDisplay(); disp != nullptr) {
             if (const void* font_bin = assets_.GetTextFontBinary(); font_bin != nullptr) {
                 disp->InstallCbinFont(font_bin);
             }
+            disp->SetAssetResolver(
+                [this](const std::string& name, const void** out_ptr, size_t* out_size) {
+                    return assets_.GetAsset(name, out_ptr, out_size);
+                });
+            disp->SetActivePage(board_->LoadSavedPage());
+            disp->SetCameraState(board_->HasCamera(), board_->IsCameraFlipped(),
+                                 board_->CameraSensorName());
+            disp->SetBacklightState(static_cast<uint8_t>(board_->GetBrightness()), false);
+            disp->SetVolumePct(
+                board_->GetAudioCodec() ? board_->GetAudioCodec()->OutputVolume() : 65);
         }
 
         wifi_.LoadSettings(&settings_);
@@ -115,6 +188,12 @@ public:
             client_.EnqueueControlLine(hm::EncodeEchoHealthFrame(
                 device_id_, hm::EchoHealthToString(health), degraded_ms));
         };
+        acb.on_audio_levels = [this](const std::array<uint8_t, 8>& bands, uint8_t overall_energy,
+                                     bool from_playback) {
+            if (auto* disp = board_->GetDisplay(); disp != nullptr) {
+                disp->SetAudioLevels(bands, overall_energy, from_playback);
+            }
+        };
 
         audio_ = std::make_unique<hm::AudioPipeline>(board_->GetAudioCodec(), sr_models,
                                                      confirm_dt, std::move(acb));
@@ -140,6 +219,20 @@ public:
         // inside HandleCoreFrame has ample headroom without risking stack overflow.
         xTaskCreatePinnedToCore(NorthboundTaskEntry, "hm_nb", 12288, this, 4, nullptr, 0);
 
+        // Confirm OTA image validity once core subsystems are up so bootloader rollback
+        // is cancelled after a healthy OTA boot (clean no-op on non-pending/serial boots).
+        ConfirmOtaAppValidIfPending();
+
+        if (board_->GetDisplay() != nullptr) {
+            weather_fetcher_.Start(
+                [this]() { return wifi_.IsConnected(); },
+                [this](const hm::WeatherData& wd) {
+                    if (auto* d = board_->GetDisplay(); d != nullptr) {
+                        d->SetWeather(wd);
+                    }
+                });
+        }
+
         // Main loop: process queued button/touch actions immediately (off esp_timer & LVGL)
         // and push 1 Hz telemetry snapshots to DisplayInterface.
         int64_t last_tel_ms = 0;
@@ -149,12 +242,15 @@ public:
                 xQueueReceive(action_queue_, &ev, pdMS_TO_TICKS(250)) == pdTRUE) {
                 switch (ev.kind) {
                     case UiActionKind::kActionPress:
+                        board_->NotifyUserActivity();
                         HandleActionPress();
                         break;
                     case UiActionKind::kMuteToggle:
+                        board_->NotifyUserActivity();
                         HandleLocalMuteToggle();
                         break;
                     case UiActionKind::kVolumeStep:
+                        board_->NotifyUserActivity();
                         HandleLocalVolumeStep(ev.arg);
                         break;
                     case UiActionKind::kBrightnessCycle:
@@ -163,8 +259,16 @@ public:
                     case UiActionKind::kFactoryReset:
                         hm::PerformFactoryResetAndReboot();
                         break;
+                    case UiActionKind::kCameraCapturePress:
+                        board_->NotifyUserActivity();
+                        HandleLocalCameraCapturePress();
+                        break;
+                    case UiActionKind::kUserActivity:
                     case UiActionKind::kPersistRotation:
-                        // Drained below via pending_rotation_persist_ mailbox (coalesced).
+                    case UiActionKind::kPersistPage:
+                    case UiActionKind::kPersistBrightness:
+                    case UiActionKind::kPersistCameraFlip:
+                        // Drained below via lossless coalescing mailboxes.
                         break;
                 }
             }
@@ -173,16 +277,43 @@ public:
             if (pending_rot >= 0) {
                 board_->PersistRotation(pending_rot != 0);
             }
+            const int pending_page =
+                pending_page_persist_.exchange(-1, std::memory_order_acq_rel);
+            if (pending_page >= 0) {
+                board_->PersistPage(static_cast<uint8_t>(pending_page));
+            }
+            const int pending_bl =
+                pending_brightness_persist_.exchange(-1, std::memory_order_acq_rel);
+            if (pending_bl >= 0) {
+                board_->PersistBrightness(static_cast<uint8_t>(pending_bl));
+            }
+            const int pending_flip =
+                pending_cam_flip_persist_.exchange(-1, std::memory_order_acq_rel);
+            if (pending_flip >= 0) {
+                const bool flipped = (pending_flip != 0);
+                board_->SetCameraFlipped(flipped);
+                board_->PersistCameraFlip(flipped);
+                if (auto* disp = board_->GetDisplay(); disp != nullptr) {
+                    disp->SetCameraState(board_->HasCamera(), board_->IsCameraFlipped(),
+                                         board_->CameraSensorName());
+                }
+            }
+            if (pending_user_activity_.exchange(false, std::memory_order_acq_rel)) {
+                board_->NotifyUserActivity();
+            }
             wifi_.PollPendingPortal();
 
             const int64_t now_ms = esp_timer_get_time() / 1000;
             if (now_ms - last_tel_ms >= 1000) {
                 last_tel_ms = now_ms;
+                board_->TickPowerPolicy();
                 if (auto* disp = board_->GetDisplay(); disp != nullptr) {
                     hm::DisplayTelemetry tel;
                     tel.wifi_rssi = wifi_.GetRssi();
                     tel.free_sram_kb =
                         static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+                    tel.free_psram_kb =
+                        static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024);
                     tel.uplink_chunks = audio_->UplinkChunkCount();
                     tel.playback_chunks = audio_->PlaybackChunkCount();
                     tel.volume_pct =
@@ -191,6 +322,9 @@ public:
                     tel.has_battery = board_->HasBattery();
                     tel.battery_pct = board_->GetBatteryLevel();
                     tel.charging = board_->IsCharging();
+                    tel.camera_ready = board_->HasCamera();
+                    tel.camera_flipped = board_->IsCameraFlipped();
+                    tel.brightness_pct = static_cast<uint8_t>(std::clamp(board_->GetBrightness(), 0, 100));
                     disp->SetTelemetry(tel);
                 }
             }
@@ -205,6 +339,11 @@ private:
         kBrightnessCycle,
         kFactoryReset,
         kPersistRotation,
+        kCameraCapturePress,
+        kUserActivity,
+        kPersistPage,
+        kPersistBrightness,
+        kPersistCameraFlip,
     };
 
     struct UiActionEvent {
@@ -212,10 +351,28 @@ private:
         int arg;
     };
 
+    struct CameraCaptureRequest {
+        char task_id[64];
+        uint32_t max_width;
+        uint8_t quality;
+        bool is_local_trigger;
+    };
+
     void EnqueueAction(UiActionKind kind, int arg) {
         if (action_queue_ == nullptr) return;
         UiActionEvent ev{kind, arg};
         xQueueSend(action_queue_, &ev, 0);
+    }
+
+    void NotifyActivityAsync() {
+        if (!pending_user_activity_.exchange(true, std::memory_order_acq_rel)) {
+            EnqueueAction(UiActionKind::kUserActivity, 0);
+        }
+    }
+
+    static void CameraTaskEntry(void* arg) {
+        static_cast<GatewayApp*>(arg)->RunCameraCaptureLoop();
+        vTaskDelete(nullptr);
     }
 
     static void NorthboundTaskEntry(void* arg) {
@@ -295,6 +452,7 @@ private:
     }
 
     void HandleWakeDetected(float rms_dbfs, uint64_t lag_ms, float snr_db) {
+        NotifyActivityAsync();
         if (!client_.IsConnected()) return;
         wake_detections_.fetch_add(1, std::memory_order_relaxed);
         UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kWake, "WAKE",
@@ -349,6 +507,7 @@ private:
         codec->SetOutputVolume(next);
         const int effective = codec->OutputVolume();
         if (auto* disp = board_->GetDisplay(); disp != nullptr) {
+            disp->SetVolumePct(effective);
             disp->ShowNotification("音量 " + std::to_string(effective));
         }
         if (client_.IsConnected()) {
@@ -357,10 +516,101 @@ private:
         }
     }
 
+    void HandleLocalCameraCapturePress() {
+        auto* disp = board_->GetDisplay();
+        if (!board_->HasCamera() || cam_queue_ == nullptr) {
+            if (disp != nullptr) {
+                disp->ShowShutterPreviewNotice("未检测到摄像头", 1500);
+            }
+            return;
+        }
+        CameraCaptureRequest req = {};
+        req.max_width = hm::kCameraDefaultMaxWidth;
+        req.quality = hm::kCameraDefaultQuality;
+        req.is_local_trigger = true;
+        if (xQueueSend(cam_queue_, &req, 0) != pdTRUE) {
+            if (disp != nullptr) {
+                disp->ShowShutterPreviewNotice("摄像头忙，请稍候", 1200);
+            }
+        }
+    }
+
+    void RunCameraCaptureLoop() {
+        CameraCaptureRequest req = {};
+        while (cam_queue_ != nullptr &&
+               xQueueReceive(cam_queue_, &req, portMAX_DELAY) == pdTRUE) {
+            NotifyActivityAsync();
+            auto* disp = board_->GetDisplay();
+            if (disp != nullptr) {
+                disp->ShowShutterPreviewNotice("📷 咔嚓！正在拍照...", 1500);
+            }
+
+            std::vector<uint8_t> jpeg;
+            uint16_t w = 0;
+            uint16_t h = 0;
+            std::string cap_err;
+            bool ok =
+                board_->CaptureCameraJpeg(req.max_width, req.quality, &jpeg, &w, &h, &cap_err);
+            if (ok) {
+                if (jpeg.size() > hm::kCameraMaxJpegBytes) {
+                    ok = false;
+                    cap_err = "camera_frame_too_large";
+                } else {
+                    const hm::ValidatedImage meta =
+                        hm::ValidateDisplayImage(jpeg.data(), jpeg.size(), 2048, 2048);
+                    if (!meta.ok || meta.format != hm::ImageFormat::kJpegBaseline ||
+                        meta.width == 0 || meta.height == 0) {
+                        ok = false;
+                        cap_err = meta.error ? meta.error : "camera_invalid_jpeg";
+                    } else {
+                        w = static_cast<uint16_t>(meta.width);
+                        h = static_cast<uint16_t>(meta.height);
+                    }
+                }
+            }
+
+            if (ok) {
+                if (disp != nullptr) {
+                    disp->ShowShutterPreview(jpeg.data(), jpeg.size(), 1500);
+                }
+                UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kMedia, "CAM",
+                                         "%ux%u (%uKB)", static_cast<unsigned>(w),
+                                         static_cast<unsigned>(h),
+                                         static_cast<unsigned>(jpeg.size() / 1024));
+            } else {
+                if (disp != nullptr) {
+                    disp->ShowShutterPreviewNotice("拍照失败: " + cap_err, 1500);
+                }
+                UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kMedia, "CAM",
+                                         "拍照失败: %s", cap_err.c_str());
+            }
+
+            if (!req.is_local_trigger && client_.IsConnected()) {
+                if (ok) {
+                    client_.EnqueueControlLine(hm::EncodeCameraFrame(
+                        req.task_id, device_id_, w, h, jpeg.data(), jpeg.size(), NowEpochMs(),
+                        std::nullopt));
+                } else {
+                    client_.EnqueueControlLine(hm::EncodeCameraFrame(
+                        req.task_id, device_id_, 0, 0, nullptr, 0, NowEpochMs(),
+                        cap_err.empty() ? std::string("camera_capture_failed") : cap_err));
+                }
+            } else if (req.is_local_trigger && ok && client_.IsConnected()) {
+                client_.EnqueueControlLine(hm::EncodeButtonFrame(
+                    device_id_, NowEpochMs(), client_.NextSeq(), "camera_snap"));
+            }
+
+            // Never persist captured photos: release RAM immediately.
+            jpeg.clear();
+            jpeg.shrink_to_fit();
+        }
+    }
+
     void HandleCoreFrame(const hm::CoreFrame& f) {
         auto* disp = board_->GetDisplay();
         switch (f.type) {
-            case hm::CoreFrameType::kPlayBegin:
+            case hm::CoreFrameType::kPlayBegin: {
+                const hm::AudioChannel ch = hm::ParseAudioChannel(f.channel);
                 if (!hm::IsSupportedPlaybackAudioFormat(f.audio.format, true)) {
                     ESP_LOGW(kTag, "Rejecting PlayBegin %s: unsupported format '%s'",
                              f.task_id.c_str(), f.audio.format.c_str());
@@ -382,8 +632,9 @@ private:
                     UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kTts, "TTS",
                                              "%s", f.text.c_str());
                 }
-                audio_->BeginStreamPlay(f.task_id, f.audio.sample_rate, f.audio.channels);
+                audio_->BeginStreamPlay(f.task_id, f.audio.sample_rate, f.audio.channels, ch);
                 break;
+            }
 
             case hm::CoreFrameType::kPlayChunk:
                 audio_->PushStreamChunk(f.task_id, f.seq, f.audio_b64);
@@ -394,6 +645,7 @@ private:
                 break;
 
             case hm::CoreFrameType::kPlay: {
+                const hm::AudioChannel ch = hm::ParseAudioChannel(f.channel);
                 if (!hm::IsSupportedPlaybackAudioFormat(f.audio.format, false)) {
                     ESP_LOGW(kTag, "Rejecting Play %s: unsupported format '%s'",
                              f.task_id.c_str(), f.audio.format.c_str());
@@ -404,7 +656,7 @@ private:
                 }
                 std::string play_err;
                 if (!audio_->PlayWholeAudio(f.task_id, f.audio.format, f.audio.sample_rate,
-                                            f.audio.channels, f.audio_b64, &play_err)) {
+                                            f.audio.channels, f.audio_b64, &play_err, ch)) {
                     client_.SendLine(hm::EncodePlayReceiptFrame(
                         f.task_id, "failed", NowEpochMs(),
                         play_err.empty() ? "invalid_audio_payload" : play_err));
@@ -429,6 +681,9 @@ private:
                 if (codec != nullptr) {
                     codec->SetOutputVolume(pct);
                     pct = codec->OutputVolume();
+                }
+                if (disp != nullptr) {
+                    disp->SetVolumePct(pct);
                 }
                 client_.SendLine(hm::EncodeVolumeReceiptFrame(
                     f.task_id, device_id_, static_cast<double>(pct) / 100.0));
@@ -484,6 +739,20 @@ private:
                 break;
             }
 
+            case hm::CoreFrameType::kWeatherSet: {
+                if (f.weather_valid) {
+                    weather_fetcher_.NotifyCoreWeatherReceived();
+                    hm::WeatherData wd;
+                    wd.valid = true;
+                    wd.temp_c = f.weather_temp_c;
+                    wd.wmo_code = f.weather_code;
+                    wd.kind = hm::ClassifyWmoWeather(f.weather_code);
+                    wd.from_core = true;
+                    if (disp) disp->SetWeather(wd);
+                }
+                break;
+            }
+
             case hm::CoreFrameType::kDisplayImage: {
                 if (disp && disp->SupportsDisplayImage()) {
                     std::vector<uint8_t> raw;
@@ -504,6 +773,26 @@ private:
                 if (disp) disp->DismissDisplayImage();
                 break;
 
+            case hm::CoreFrameType::kCameraCapture: {
+                if (!board_->HasCamera() || cam_queue_ == nullptr) {
+                    client_.EnqueueControlLine(hm::EncodeCameraFrame(
+                        f.task_id, device_id_, 0, 0, nullptr, 0, NowEpochMs(),
+                        std::string("camera_not_available")));
+                    break;
+                }
+                CameraCaptureRequest req = {};
+                std::snprintf(req.task_id, sizeof(req.task_id), "%s", f.task_id.c_str());
+                req.max_width = f.max_width;
+                req.quality = f.quality;
+                req.is_local_trigger = false;
+                if (xQueueSend(cam_queue_, &req, 0) != pdTRUE) {
+                    client_.EnqueueControlLine(hm::EncodeCameraFrame(
+                        f.task_id, device_id_, 0, 0, nullptr, 0, NowEpochMs(),
+                        std::string("camera_busy")));
+                }
+                break;
+            }
+
             case hm::CoreFrameType::kUnknown:
             default:
                 break;
@@ -511,6 +800,7 @@ private:
     }
 
     void RunNorthboundLoop() {
+        std::vector<std::string> unauthorized_hosts;
         while (true) {
             if (!wifi_.IsConnected()) {
                 vTaskDelay(pdMS_TO_TICKS(500));
@@ -527,6 +817,10 @@ private:
                 if (hm::DiscoverCoresOnLan(CONFIG_HM_DISCOVERY_UDP_PORT, 2000,
                                            !settings_.auth_token.empty(), &targets) &&
                     !targets.empty()) {
+                    if (!unauthorized_hosts.empty()) {
+                        targets = hm::RankCoreCandidatesWithExclusions(
+                            std::move(targets), !settings_.auth_token.empty(), unauthorized_hosts);
+                    }
                     core_discovered_.store(true);
                     UpdateLinkVisual();
                     UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kNet, "DISC",
@@ -548,6 +842,7 @@ private:
                     break;
                 }
                 bool rejected = false;
+                bool rejected_unauth = false;
                 hm::NorthboundClient::Callbacks cbs;
                 cbs.on_connected = [this](uint64_t /*gen*/) {
                     core_discovered_.store(true);
@@ -559,14 +854,16 @@ private:
                 cbs.on_disconnected = [this](const std::string& reason) {
                     requested_full_duplex_.store(false, std::memory_order_release);
                     audio_->ResetOnDisconnect();
+                    clock_sync_.Reset();
                     UpdateLinkVisual();
                     UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
                                              "断开: %s", reason.c_str());
                 };
-                cbs.on_rejected = [this, &rejected](const std::string& reason) {
+                cbs.on_rejected = [this, &rejected, &rejected_unauth](const std::string& reason) {
                     rejected = true;
                     UpdateLinkVisual();
                     if (reason == "unauthorized") {
+                        rejected_unauth = true;
                         UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
                                                  "未授权，尝试下一 Core 或配置令牌");
                     } else {
@@ -584,15 +881,40 @@ private:
                 const std::optional<uint32_t> aec_tail =
                     board_->SupportsFullDuplex() ? std::optional<uint32_t>(120) : std::nullopt;
                 client_.Configure(BuildDescriptor(), aec_tail, settings_.auth_token,
-                                  std::move(cbs), kEsp32ProfileVersion);
-                const bool ok = client_.ConnectAndRun(target.host_ip, target.gateway_port);
+                                  cbs, kEsp32ProfileVersion);
+                bool ok = client_.ConnectAndRun(target.host_ip, target.gateway_port);
+                if (!ok && wifi_.IsConnected() &&
+                    hm::ShouldRetryWithoutAuthToken(target, !settings_.auth_token.empty(),
+                                                    rejected_unauth)) {
+                    // hm-core only grants lan_gateway_exempt when Hello omits auth_token.
+                    rejected = false;
+                    rejected_unauth = false;
+                    UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kNet, "CORE",
+                                             "尝试局域网免密重试 %s", target.host_ip.c_str());
+                    client_.Configure(BuildDescriptor(), aec_tail, "", std::move(cbs),
+                                      kEsp32ProfileVersion);
+                    ok = client_.ConnectAndRun(target.host_ip, target.gateway_port);
+                }
                 if (ok) {
                     any_connected = true;
                     break;
                 }
+                if (rejected_unauth &&
+                    std::find(unauthorized_hosts.begin(), unauthorized_hosts.end(),
+                              target.host_ip) == unauthorized_hosts.end()) {
+                    if (unauthorized_hosts.size() >= 8) {
+                        unauthorized_hosts.erase(unauthorized_hosts.begin());
+                    }
+                    unauthorized_hosts.push_back(target.host_ip);
+                }
                 if (rejected) {
                     any_rejected = true;
                 }
+            }
+
+            if (!any_connected && !unauthorized_hosts.empty()) {
+                // If every candidate failed in this round, allow retrying unauthorized hosts next cycle.
+                unauthorized_hosts.clear();
             }
 
             vTaskDelay(pdMS_TO_TICKS((!any_connected && any_rejected) ? 6000 : 2000));
@@ -603,12 +925,18 @@ private:
     std::unique_ptr<hm::Board> board_;
     std::unique_ptr<hm::AudioPipeline> audio_;
     hm::WifiProvisioning wifi_;
+    hm::WeatherFetcher weather_fetcher_;
     hm::NorthboundClient client_;
     hm::WallClockSync clock_sync_;
     hm::GatewaySettings settings_;
     std::string device_id_;
     QueueHandle_t action_queue_ = nullptr;
+    QueueHandle_t cam_queue_ = nullptr;
     std::atomic<int> pending_rotation_persist_{-1};
+    std::atomic<int> pending_page_persist_{-1};
+    std::atomic<int> pending_brightness_persist_{-1};
+    std::atomic<int> pending_cam_flip_persist_{-1};
+    std::atomic<bool> pending_user_activity_{false};
     std::atomic<bool> requested_full_duplex_{false};
     std::atomic<bool> core_discovered_{false};
     std::atomic<uint64_t> wake_detections_{0};

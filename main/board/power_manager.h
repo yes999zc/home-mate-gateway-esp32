@@ -93,6 +93,12 @@ public:
         return is_charging_.load(std::memory_order_relaxed);
     }
 
+    // Raw hardware CHRG# pin state (unmasked at 100% battery) for BacklightPowerPolicy
+    // so USB-powered devices at 100% battery do not falsely dim after 60 s.
+    bool RawChargingPinActive() const {
+        return is_charging_.load(std::memory_order_relaxed);
+    }
+
     uint8_t GetBatteryLevel() const {
         return static_cast<uint8_t>(battery_level_.load(std::memory_order_relaxed));
     }

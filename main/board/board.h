@@ -19,9 +19,14 @@ struct BoardCallbacks {
     std::function<void()> on_action_press;         // BOOT short press / screen tap
     std::function<void()> on_mute_toggle;          // Touch mute / VOL- long press
     std::function<void(int)> on_volume_step;       // CubeBox VOL+/VOL- short press (+10 / -10)
-    std::function<void()> on_brightness_cycle;     // CubeBox VOL+ 1.5 s long press
+    std::function<void()> on_brightness_cycle;     // CubeBox VOL+ 1.5 s long press / Screen 4 tile
     std::function<void()> on_factory_reset;        // BOOT 3 s long press
     std::function<void(bool)> on_rotation_persist; // Defer NVS rotation write off LVGL timer
+    std::function<void()> on_camera_capture_press; // BOOT double-click / Screen 4 snap tile
+    std::function<void()> on_touch_activity;       // Touch / shake wakes dimmed backlight
+    std::function<void(uint8_t)> on_page_persist;  // Defer NVS ui_page write
+    std::function<void(uint8_t)> on_brightness_persist;  // Defer NVS bl_pct write
+    std::function<void(bool)> on_camera_flip_persist;    // Defer NVS cam_flip write
 };
 
 class Board {
@@ -48,6 +53,41 @@ public:
     virtual bool HasBattery() const { return false; }
     virtual uint8_t GetBatteryLevel() const { return 0; }
     virtual bool IsCharging() const { return false; }
+
+    // Optional DVP camera capability & capture (safe defaults for CubeBox/Headless).
+    virtual bool HasCamera() const { return false; }
+    virtual bool CaptureCameraJpeg(uint32_t max_width,
+                                   uint8_t quality,
+                                   std::vector<uint8_t>* out_jpeg,
+                                   uint16_t* out_w,
+                                   uint16_t* out_h,
+                                   std::string* out_err = nullptr) {
+        (void)max_width;
+        (void)quality;
+        if (out_jpeg != nullptr) out_jpeg->clear();
+        if (out_w != nullptr) *out_w = 0;
+        if (out_h != nullptr) *out_h = 0;
+        if (out_err != nullptr) *out_err = "camera_not_available";
+        return false;
+    }
+    virtual bool IsCameraFlipped() const { return false; }
+    virtual bool SetCameraFlipped(bool flipped) {
+        (void)flipped;
+        return false;
+    }
+    virtual std::string CameraSensorName() const { return ""; }
+
+    // Optional PWM backlight & battery auto-dim power policy hooks (invoked on app_main).
+    virtual void SetBrightness(int percent) { (void)percent; }
+    virtual int GetBrightness() const { return 85; }
+    virtual void NotifyUserActivity() {}
+    virtual void TickPowerPolicy() {}
+
+    // Deferred NVS persistence helpers (invoked safely on app_main).
+    virtual uint8_t LoadSavedPage() const { return 0; }
+    virtual void PersistPage(uint8_t page) { (void)page; }
+    virtual void PersistBrightness(uint8_t pct) { (void)pct; }
+    virtual void PersistCameraFlip(bool flipped) { (void)flipped; }
 };
 
 // Factory instantiating the board selected via Kconfig (boards/*.defaults).

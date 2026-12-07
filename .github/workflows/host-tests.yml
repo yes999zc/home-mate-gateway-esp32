@@ -9,7 +9,7 @@ jobs:
   host-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install libcjson-dev
         run: sudo apt-get update && sudo apt-get install -y libcjson-dev g++
       - name: Run pure C++ host unit & Northbound v2 contract tests
@@ -18,6 +18,15 @@ jobs:
           python3 tests/host/test_duplex_echo_gate.py
           python3 tests/host/test_resampler.py
           python3 tests/host/test_chd_rotation.py
+          python3 tests/host/test_clock_sync.py
           python3 tests/host/test_server_link_ui.py
           python3 tests/host/test_display_image_decoder.py
           python3 tests/host/test_provisioning_parse.py
+          python3 tests/host/test_web_flasher_bundle.py
+          python3 tests/host/test_five_screen_ui.py
+          python3 tests/host/test_m3_hardware_contracts.py
+          python3 tests/host/test_m4_lvgl_ui_contracts.py
+          python3 tests/host/test_playback_arbiter.py
+          python3 tests/host/test_touch_filter.py
+          python3 tests/host/test_weather_client.py
+          python3 tests/host/test_wifi_reconnect_backoff.py

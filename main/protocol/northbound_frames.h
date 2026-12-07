@@ -17,6 +17,16 @@ static constexpr uint32_t kProtocolVersion = 2;
 static constexpr const char* kGatewayName = "home-mate-gateway-esp32";
 static constexpr const char* kGatewayVersion = "0.1.1";
 
+static constexpr const char* kCameraCapability = "camera";
+static constexpr size_t kCameraFrameMaxB64Bytes = 128 * 1024;  // 131072 bytes
+static constexpr size_t kCameraMaxJpegBytes = 96 * 1024;       // 98304 bytes -> 131072 B64
+static constexpr uint32_t kCameraDefaultMaxWidth = 640;
+static constexpr uint32_t kCameraMinMaxWidth = 160;
+static constexpr uint32_t kCameraMaxMaxWidth = 2048;
+static constexpr uint8_t kCameraDefaultQuality = 12;
+static constexpr uint8_t kCameraMinQuality = 4;
+static constexpr uint8_t kCameraMaxQuality = 63;
+
 // Base64 helpers (uses mbedtls on ESP-IDF, portable implementation on host)
 std::string Base64Encode(const uint8_t* data, size_t len);
 bool Base64Decode(const std::string& b64, std::vector<uint8_t>* out);
@@ -65,8 +75,10 @@ enum class CoreFrameType : uint8_t {
     kMicSession,
     kAssistantState,
     kTimeSet,
+    kWeatherSet,
     kDisplayImage,
     kDismissImage,
+    kCameraCapture,
 };
 
 struct CoreFrame {
@@ -115,12 +127,21 @@ struct CoreFrame {
     // TimeSet
     uint64_t ts_ms = 0;
 
+    // WeatherSet
+    bool weather_valid = false;
+    int16_t weather_temp_c = 0;
+    uint8_t weather_code = 0;
+
     // DisplayImage
     std::string image_format;  // "png" | "jpeg"
     uint32_t image_width = 0;
     uint32_t image_height = 0;
     std::string image_b64;
     uint32_t duration_ms = 8000;
+
+    // CameraCapture
+    uint32_t max_width = kCameraDefaultMaxWidth;
+    uint8_t quality = kCameraDefaultQuality;
 };
 
 // Parse one NDJSON line from hm-core. Returns false only on malformed JSON.
@@ -253,6 +274,15 @@ std::string EncodeLocalExitFlushedFrame(const std::string& device,
                                         const std::optional<std::string>& detail = std::nullopt);
 
 std::string EncodeProtocolErrorFrame(const std::string& reason);
+
+std::string EncodeCameraFrame(const std::string& task_id,
+                              const std::string& device,
+                              uint32_t width,
+                              uint32_t height,
+                              const uint8_t* jpeg_data,
+                              size_t jpeg_len,
+                              uint64_t ts_ms,
+                              const std::optional<std::string>& error = std::nullopt);
 
 }  // namespace hm
 

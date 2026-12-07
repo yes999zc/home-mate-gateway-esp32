@@ -3,6 +3,7 @@
 
 #include "protocol/northbound_frames.h"
 
+#include <algorithm>
 #include <cJSON.h>
 #include <cctype>
 #include <cmath>
@@ -275,6 +276,22 @@ bool ParseCoreFrame(const char* json_line, size_t len, CoreFrame* out) {
     } else if (out->raw_type == "time_set") {
         out->type = CoreFrameType::kTimeSet;
         out->ts_ms = GetU64Field(root, "ts_ms");
+    } else if (out->raw_type == "weather_set") {
+        out->type = CoreFrameType::kWeatherSet;
+        const cJSON* temp_item = cJSON_GetObjectItemCaseSensitive(root, "temp_c");
+        const cJSON* code_item = cJSON_GetObjectItemCaseSensitive(root, "code");
+        if (!cJSON_IsNumber(code_item)) {
+            code_item = cJSON_GetObjectItemCaseSensitive(root, "weather_code");
+        }
+        if (cJSON_IsNumber(temp_item) && temp_item->valuedouble >= -60.0 &&
+            temp_item->valuedouble <= 65.0) {
+            out->weather_temp_c = static_cast<int16_t>(std::lround(temp_item->valuedouble));
+            const double raw_code = cJSON_IsNumber(code_item) ? code_item->valuedouble : 0.0;
+            out->weather_code = (raw_code >= 0.0 && raw_code <= 99.0)
+                                    ? static_cast<uint8_t>(std::lround(raw_code))
+                                    : 0U;
+            out->weather_valid = true;
+        }
     } else if (out->raw_type == "display_image") {
         out->type = CoreFrameType::kDisplayImage;
         out->device = GetStringField(root, "device");
@@ -288,6 +305,20 @@ bool ParseCoreFrame(const char* json_line, size_t len, CoreFrame* out) {
         out->type = CoreFrameType::kDismissImage;
         out->device = GetStringField(root, "device");
         out->task_id = GetStringField(root, "task_id");
+    } else if (out->raw_type == "camera_capture") {
+        out->type = CoreFrameType::kCameraCapture;
+        out->task_id = GetStringField(root, "task_id");
+        out->device = GetStringField(root, "device");
+        const uint64_t raw_w = GetU64Field(root, "max_width", 0);
+        out->max_width = (raw_w == 0)
+                             ? kCameraDefaultMaxWidth
+                             : static_cast<uint32_t>(std::clamp<uint64_t>(
+                                   raw_w, kCameraMinMaxWidth, kCameraMaxMaxWidth));
+        const uint64_t raw_q = GetU64Field(root, "quality", 0);
+        out->quality = (raw_q == 0)
+                           ? kCameraDefaultQuality
+                           : static_cast<uint8_t>(std::clamp<uint64_t>(
+                                 raw_q, kCameraMinQuality, kCameraMaxQuality));
     } else {
         out->type = CoreFrameType::kUnknown;
     }
@@ -724,6 +755,51 @@ std::string EncodeProtocolErrorFrame(const std::string& reason) {
     cJSON_AddNumberToObject(root, "min_protocol", kProtocolVersion);
     cJSON_AddStringToObject(root, "gateway_version", kGatewayVersion);
     cJSON_AddStringToObject(root, "reason", reason.c_str());
+    return SerializeAndFree(root);
+}
+
+std::string EncodeCameraFrame(const std::string& task_id,
+                              const std::string& device,
+                              uint32_t width,
+                              uint32_t height,
+                              const uint8_t* jpeg_data,
+                              size_t jpeg_len,
+                              uint64_t ts_ms,
+                              const std::optional<std::string>& error) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "type", "camera_frame");
+    cJSON_AddStringToObject(root, "task_id", task_id.c_str());
+    cJSON_AddStringToObject(root, "device", device.c_str());
+    cJSON_AddStringToObject(root, "format", "jpeg");
+
+    std::string err_msg;
+    std::string b64;
+    if (error.has_value() && !error->empty()) {
+        err_msg = *error;
+    } else if (jpeg_data == nullptr || jpeg_len == 0) {
+        err_msg = "empty_jpeg";
+    } else if (jpeg_len > kCameraMaxJpegBytes) {
+        err_msg = "frame_too_large";
+    } else {
+        b64 = Base64Encode(jpeg_data, jpeg_len);
+        if (b64.empty()) {
+            err_msg = "base64_encode_failed";
+        } else if (b64.size() > kCameraFrameMaxB64Bytes) {
+            err_msg = "frame_too_large";
+            b64.clear();
+        }
+    }
+
+    if (!err_msg.empty()) {
+        cJSON_AddNumberToObject(root, "width", 0);
+        cJSON_AddNumberToObject(root, "height", 0);
+        cJSON_AddStringToObject(root, "error", err_msg.c_str());
+    } else {
+        cJSON_AddNumberToObject(root, "width", static_cast<double>(width));
+        cJSON_AddNumberToObject(root, "height", static_cast<double>(height));
+        cJSON_AddStringToObject(root, "image_b64", b64.c_str());
+    }
+    cJSON_AddNumberToObject(root, "ts_ms", static_cast<double>(ts_ms));
     return SerializeAndFree(root);
 }
 
