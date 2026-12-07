@@ -279,14 +279,15 @@ public:
         lv_obj_set_style_text_color(wx_temp_label_, lv_color_hex(0xFFFBEB), 0);
         lv_label_set_text(wx_temp_label_, "");
 
-        // 5. Layer 2 (Middle-Left): Single clean tactile Mute Toggle Pill with generous breathing room
+        // 5. Layer 2 (Middle-Left): Clean circular icon-only Mute Toggle Button (zero text)
         mute_btn_ = lv_obj_create(root_);
-        lv_obj_set_pos(mute_btn_, 16, 112);
-        lv_obj_set_size(mute_btn_, 126, 38);
-        lv_obj_set_ext_click_area(mute_btn_, 8);
-        lv_obj_set_style_radius(mute_btn_, 19, 0);
+        lv_obj_set_pos(mute_btn_, 16, 110);
+        lv_obj_set_size(mute_btn_, 44, 44);
+        lv_obj_set_ext_click_area(mute_btn_, 12);
+        lv_obj_set_style_radius(mute_btn_, 22, 0);
         lv_obj_set_style_bg_color(mute_btn_, lv_color_hex(0x0F172A), 0);
         lv_obj_set_style_bg_opa(mute_btn_, LV_OPA_70, 0);
+        lv_obj_set_style_bg_opa(mute_btn_, LV_OPA_COVER, LV_STATE_PRESSED);
         lv_obj_set_style_border_width(mute_btn_, 1, 0);
         lv_obj_set_style_border_color(mute_btn_, lv_color_hex(0x34D399), 0);
         lv_obj_set_style_pad_all(mute_btn_, 0, 0);
@@ -295,14 +296,8 @@ public:
         lv_obj_add_event_cb(mute_btn_, MuteClickCb, LV_EVENT_CLICKED, this);
 
         mute_icon_img_ = lv_image_create(mute_btn_);
-        lv_obj_set_pos(mute_icon_img_, 12, 9);
+        lv_obj_center(mute_icon_img_);
         lv_obj_remove_flag(mute_icon_img_, LV_OBJ_FLAG_CLICKABLE);
-
-        mute_label_ = lv_label_create(mute_btn_);
-        lv_obj_set_pos(mute_label_, 36, 9);
-        lv_obj_set_style_text_font(mute_label_, font, 0);
-        lv_obj_set_style_text_color(mute_label_, lv_color_hex(0xECFDF5), 0);
-        lv_label_set_text(mute_label_, "麦克风 开");
 
         // 6. Layer 3 (Bottom-Left): Single refined frosted Galgame dialogue card with warm gold bar
         dialog_box_ = lv_obj_create(root_);
@@ -386,7 +381,6 @@ public:
         wx_temp_label_ = nullptr;
         mute_btn_ = nullptr;
         mute_icon_img_ = nullptr;
-        mute_label_ = nullptr;
         dialog_box_ = nullptr;
         dialog_accent_ = nullptr;
         wave_icon_img_ = nullptr;
@@ -412,7 +406,6 @@ public:
     void OnFontChanged(const lv_font_t* font) override {
         if (link_label_) lv_obj_set_style_text_font(link_label_, font, 0);
         if (date_label_) lv_obj_set_style_text_font(date_label_, font, 0);
-        if (mute_label_) lv_obj_set_style_text_font(mute_label_, font, 0);
         if (state_pill_) lv_obj_set_style_text_font(state_pill_, font, 0);
         if (dialog_label_) lv_obj_set_style_text_font(dialog_label_, font, 0);
     }
@@ -534,14 +527,12 @@ private:
             }
         }
 
-        if (mute_btn_ != nullptr && mute_icon_img_ != nullptr && mute_label_ != nullptr) {
+        if (mute_btn_ != nullptr && mute_icon_img_ != nullptr) {
             mic_icon_.LoadPng(host_, snap.muted ? "ic_mic_off.png" : "ic_mic_on.png", mute_icon_img_);
-            lv_label_set_text(mute_label_, snap.muted ? "已静音" : "麦克风 开");
+            lv_obj_center(mute_icon_img_);
             lv_obj_set_style_bg_color(mute_btn_, lv_color_hex(snap.muted ? 0x7F1D1D : 0x0F172A), 0);
             lv_obj_set_style_border_color(mute_btn_,
                                           lv_color_hex(snap.muted ? 0xFB7185 : 0x34D399), 0);
-            lv_obj_set_style_text_color(mute_label_,
-                                        lv_color_hex(snap.muted ? 0xFFE4E6 : 0xECFDF5), 0);
         }
 
         const XiaoRuiVoiceState vs = host_->Persona().effective_voice_state();
@@ -629,7 +620,6 @@ private:
     lv_obj_t* wx_temp_label_ = nullptr;
     lv_obj_t* mute_btn_ = nullptr;
     lv_obj_t* mute_icon_img_ = nullptr;
-    lv_obj_t* mute_label_ = nullptr;
     lv_obj_t* dialog_box_ = nullptr;
     lv_obj_t* dialog_accent_ = nullptr;
     lv_obj_t* wave_icon_img_ = nullptr;

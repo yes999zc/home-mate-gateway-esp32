@@ -44,17 +44,17 @@ public:
         lv_obj_remove_flag(sheet_, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(sheet_, LV_OBJ_FLAG_CLICKABLE);
 
-        // Top hairline status strip: Date + Weather (left) & Clickable Mute Pill + Battery (right)
+        // Top hairline status strip: Date (left) & Weather + Battery (right)
         date_label_ = lv_label_create(sheet_);
         lv_obj_set_pos(date_label_, 20, 12);
-        lv_obj_set_width(date_label_, 210);
+        lv_obj_set_width(date_label_, 256);
         lv_obj_set_style_text_font(date_label_, font, 0);
         lv_obj_set_style_text_color(date_label_, lv_color_hex(kInkMuted), 0);
         lv_label_set_text(date_label_, "纸墨桌钟");
 
         wx_row_ = lv_obj_create(sheet_);
-        lv_obj_set_pos(wx_row_, 228, 9);
-        lv_obj_set_size(wx_row_, 78, 24);
+        lv_obj_set_pos(wx_row_, 302, 9);
+        lv_obj_set_size(wx_row_, 90, 24);
         lv_obj_set_style_bg_opa(wx_row_, LV_OPA_TRANSP, 0);
         lv_obj_set_style_border_width(wx_row_, 0, 0);
         lv_obj_set_style_pad_all(wx_row_, 0, 0);
@@ -71,30 +71,6 @@ public:
         lv_obj_set_style_text_font(wx_temp_label_, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(wx_temp_label_, lv_color_hex(kInkDark), 0);
         lv_label_set_text(wx_temp_label_, "");
-
-        mute_btn_ = lv_obj_create(sheet_);
-        lv_obj_set_pos(mute_btn_, 312, 6);
-        lv_obj_set_size(mute_btn_, 86, 30);
-        lv_obj_set_ext_click_area(mute_btn_, 8);
-        lv_obj_set_style_radius(mute_btn_, 15, 0);
-        lv_obj_set_style_bg_color(mute_btn_, lv_color_hex(kPaperCard), 0);
-        lv_obj_set_style_bg_opa(mute_btn_, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(mute_btn_, 1, 0);
-        lv_obj_set_style_border_color(mute_btn_, lv_color_hex(kRuleLine), 0);
-        lv_obj_set_style_pad_all(mute_btn_, 0, 0);
-        lv_obj_remove_flag(mute_btn_, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_flag(mute_btn_, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(mute_btn_, MuteClickCb, LV_EVENT_CLICKED, this);
-
-        mute_icon_img_ = lv_image_create(mute_btn_);
-        lv_obj_set_pos(mute_icon_img_, 8, 5);
-        lv_obj_remove_flag(mute_icon_img_, LV_OBJ_FLAG_CLICKABLE);
-
-        mute_label_ = lv_label_create(mute_btn_);
-        lv_obj_set_pos(mute_label_, 30, 5);
-        lv_obj_set_style_text_font(mute_label_, font, 0);
-        lv_obj_set_style_text_color(mute_label_, lv_color_hex(kInkDark), 0);
-        lv_label_set_text(mute_label_, "开麦");
 
         status_right_label_ = lv_label_create(sheet_);
         lv_obj_set_pos(status_right_label_, 402, 12);
@@ -114,8 +90,8 @@ public:
 
         // Oversized desk clock (HH:MM + :SS) — centered flex row with exact baseline alignment
         clock_row_ = lv_obj_create(sheet_);
-        lv_obj_set_pos(clock_row_, 20, 54);
-        lv_obj_set_size(clock_row_, 440, 62);
+        lv_obj_set_pos(clock_row_, 72, 54);
+        lv_obj_set_size(clock_row_, 336, 62);
         lv_obj_set_style_bg_opa(clock_row_, LV_OPA_TRANSP, 0);
         lv_obj_set_style_border_width(clock_row_, 0, 0);
         lv_obj_set_style_pad_all(clock_row_, 0, 0);
@@ -125,6 +101,26 @@ public:
                               LV_FLEX_ALIGN_CENTER);
         lv_obj_remove_flag(clock_row_, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(clock_row_, LV_OBJ_FLAG_CLICKABLE);
+
+        // Generous circular icon-only Mute Button in open paper space right beside the desk clock
+        mute_btn_ = lv_obj_create(sheet_);
+        lv_obj_set_pos(mute_btn_, 414, 62);
+        lv_obj_set_size(mute_btn_, 46, 46);
+        lv_obj_set_ext_click_area(mute_btn_, 14);
+        lv_obj_set_style_radius(mute_btn_, 23, 0);
+        lv_obj_set_style_bg_color(mute_btn_, lv_color_hex(kPaperCard), 0);
+        lv_obj_set_style_bg_opa(mute_btn_, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(mute_btn_, lv_color_hex(0xE7E2D2), LV_STATE_PRESSED);
+        lv_obj_set_style_border_width(mute_btn_, 1, 0);
+        lv_obj_set_style_border_color(mute_btn_, lv_color_hex(kRuleLine), 0);
+        lv_obj_set_style_pad_all(mute_btn_, 0, 0);
+        lv_obj_remove_flag(mute_btn_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(mute_btn_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(mute_btn_, MuteClickCb, LV_EVENT_CLICKED, this);
+
+        mute_icon_img_ = lv_image_create(mute_btn_);
+        lv_obj_center(mute_icon_img_);
+        lv_obj_remove_flag(mute_icon_img_, LV_OBJ_FLAG_CLICKABLE);
 
         clock_hm_label_ = lv_label_create(clock_row_);
         lv_obj_set_style_text_font(clock_hm_label_, &lv_font_montserrat_48, 0);
@@ -215,6 +211,7 @@ public:
         lv_obj_set_style_text_color(sub_label_, lv_color_hex(kInkDark), 0);
         lv_label_set_text(sub_label_, "轻声呼唤小瑞即可对话");
 
+        lv_obj_move_foreground(mute_btn_);
         UpdateClockAndStatusLocked(snap);
         UpdatePomodoroLocked();
         UpdateSubtitleLocked(snap);
@@ -231,7 +228,6 @@ public:
         wx_temp_label_ = nullptr;
         mute_btn_ = nullptr;
         mute_icon_img_ = nullptr;
-        mute_label_ = nullptr;
         status_right_label_ = nullptr;
         top_rule_ = nullptr;
         clock_row_ = nullptr;
@@ -263,7 +259,6 @@ public:
 
     void OnFontChanged(const lv_font_t* font) override {
         if (date_label_) lv_obj_set_style_text_font(date_label_, font, 0);
-        if (mute_label_) lv_obj_set_style_text_font(mute_label_, font, 0);
         if (pomo_tag_label_) lv_obj_set_style_text_font(pomo_tag_label_, font, 0);
         if (pomo_hint_label_) lv_obj_set_style_text_font(pomo_hint_label_, font, 0);
         if (pomo_reset_label_) lv_obj_set_style_text_font(pomo_reset_label_, font, 0);
@@ -306,14 +301,14 @@ private:
             }
         }
 
-        if (mute_btn_ != nullptr && mute_icon_img_ != nullptr && mute_label_ != nullptr && host_ != nullptr) {
+        if (mute_btn_ != nullptr && mute_icon_img_ != nullptr && host_ != nullptr) {
             mic_icon_.LoadPng(host_, snap.muted ? "ic_mic_off.png" : "ic_mic_on_ink.png",
                               mute_icon_img_);
-            lv_label_set_text(mute_label_, snap.muted ? "已静音" : "开麦");
+            lv_obj_center(mute_icon_img_);
+            lv_obj_set_style_bg_color(mute_btn_,
+                                      lv_color_hex(snap.muted ? 0xFEE2E2 : kPaperCard), 0);
             lv_obj_set_style_border_color(mute_btn_,
                                           lv_color_hex(snap.muted ? 0xFB7185 : kRuleLine), 0);
-            lv_obj_set_style_text_color(mute_label_,
-                                        lv_color_hex(snap.muted ? 0xB91C1C : kInkDark), 0);
         }
 
         if (snap.telemetry.has_battery) {
@@ -411,7 +406,6 @@ private:
     lv_obj_t* wx_temp_label_ = nullptr;
     lv_obj_t* mute_btn_ = nullptr;
     lv_obj_t* mute_icon_img_ = nullptr;
-    lv_obj_t* mute_label_ = nullptr;
     lv_obj_t* status_right_label_ = nullptr;
     lv_obj_t* top_rule_ = nullptr;
     lv_obj_t* clock_row_ = nullptr;

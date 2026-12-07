@@ -174,44 +174,10 @@ public:
         lv_label_set_text(wx_temp_label_, "");
         lv_obj_add_flag(wx_temp_label_, LV_OBJ_FLAG_HIDDEN);
 
-        // 5. Top-right controls: Mute Pill + compact geometric battery chip
-        right_row_ = lv_obj_create(root_);
-        lv_obj_set_pos(right_row_, 260, 12);
-        lv_obj_set_size(right_row_, 206, 36);
-        lv_obj_set_style_bg_opa(right_row_, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(right_row_, 0, 0);
-        lv_obj_set_style_pad_all(right_row_, 0, 0);
-        lv_obj_set_style_pad_column(right_row_, 8, 0);
-        lv_obj_set_flex_flow(right_row_, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(right_row_, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER,
-                              LV_FLEX_ALIGN_CENTER);
-        lv_obj_remove_flag(right_row_, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_remove_flag(right_row_, LV_OBJ_FLAG_CLICKABLE);
-
-        mute_btn_ = lv_obj_create(right_row_);
-        lv_obj_set_size(mute_btn_, 92, 34);
-        lv_obj_set_ext_click_area(mute_btn_, 8);
-        lv_obj_set_style_radius(mute_btn_, 17, 0);
-        lv_obj_set_style_bg_color(mute_btn_, lv_color_hex(0x0F172A), 0);
-        lv_obj_set_style_bg_opa(mute_btn_, LV_OPA_80, 0);
-        lv_obj_set_style_border_width(mute_btn_, 1, 0);
-        lv_obj_set_style_border_color(mute_btn_, lv_color_hex(0x38BDF8), 0);
-        lv_obj_set_style_pad_all(mute_btn_, 0, 0);
-        lv_obj_remove_flag(mute_btn_, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_flag(mute_btn_, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(mute_btn_, MuteClickCb, LV_EVENT_CLICKED, this);
-
-        mute_icon_img_ = lv_image_create(mute_btn_);
-        lv_obj_set_pos(mute_icon_img_, 10, 7);
-        lv_obj_remove_flag(mute_icon_img_, LV_OBJ_FLAG_CLICKABLE);
-
-        mute_label_ = lv_label_create(mute_btn_);
-        lv_obj_set_pos(mute_label_, 33, 7);
-        lv_obj_set_style_text_font(mute_label_, font, 0);
-        lv_obj_set_style_text_color(mute_label_, lv_color_hex(0xE0F2FE), 0);
-        lv_label_set_text(mute_label_, "开麦");
-
-        bat_chip_ = lv_obj_create(right_row_);
+        // 5. Top-right controls: unclipped circular icon-only Mute Button directly on root_
+        // plus compact geometric battery chip to its left (never clipped by a tight container!)
+        bat_chip_ = lv_obj_create(root_);
+        lv_obj_set_pos(bat_chip_, 334, 22);
         lv_obj_set_size(bat_chip_, 74, 32);
         lv_obj_set_style_radius(bat_chip_, 16, 0);
         lv_obj_set_style_bg_color(bat_chip_, lv_color_hex(0x0F172A), 0);
@@ -248,6 +214,25 @@ public:
         lv_obj_set_style_text_color(bat_label_, lv_color_hex(0xE2E8F0), 0);
         lv_label_set_text(bat_label_, "");
 
+        mute_btn_ = lv_obj_create(root_);
+        lv_obj_set_pos(mute_btn_, 416, 16);
+        lv_obj_set_size(mute_btn_, 46, 46);
+        lv_obj_set_ext_click_area(mute_btn_, 14);
+        lv_obj_set_style_radius(mute_btn_, 23, 0);
+        lv_obj_set_style_bg_color(mute_btn_, lv_color_hex(0x0F172A), 0);
+        lv_obj_set_style_bg_opa(mute_btn_, LV_OPA_80, 0);
+        lv_obj_set_style_bg_opa(mute_btn_, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_style_border_width(mute_btn_, 1, 0);
+        lv_obj_set_style_border_color(mute_btn_, lv_color_hex(0x38BDF8), 0);
+        lv_obj_set_style_pad_all(mute_btn_, 0, 0);
+        lv_obj_remove_flag(mute_btn_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(mute_btn_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(mute_btn_, MuteClickCb, LV_EVENT_CLICKED, this);
+
+        mute_icon_img_ = lv_image_create(mute_btn_);
+        lv_obj_center(mute_icon_img_);
+        lv_obj_remove_flag(mute_icon_img_, LV_OBJ_FLAG_CLICKABLE);
+
         // 6. Bottom neon music & voice dock (strictly above 5-dot bar)
         dock_ = lv_obj_create(root_);
         lv_obj_set_pos(dock_, 16, 246);
@@ -277,6 +262,7 @@ public:
         lv_obj_set_style_text_color(dock_label_, lv_color_hex(0xF8FAFC), 0);
         lv_label_set_text(dock_label_, "声波律动就绪 · 点小瑞互动或呼唤小瑞");
 
+        lv_obj_move_foreground(mute_btn_);
         UpdateCharacterLocked(snap);
         UpdateStatusLocked(snap);
         UpdateWaveLocked(snap);
@@ -302,10 +288,8 @@ public:
         clock_label_ = nullptr;
         wx_icon_img_ = nullptr;
         wx_temp_label_ = nullptr;
-        right_row_ = nullptr;
         mute_btn_ = nullptr;
         mute_icon_img_ = nullptr;
-        mute_label_ = nullptr;
         bat_chip_ = nullptr;
         bat_shell_ = nullptr;
         bat_fill_ = nullptr;
@@ -333,7 +317,6 @@ public:
     }
 
     void OnFontChanged(const lv_font_t* font) override {
-        if (mute_label_) lv_obj_set_style_text_font(mute_label_, font, 0);
         if (dock_label_) lv_obj_set_style_text_font(dock_label_, font, 0);
     }
 
@@ -406,15 +389,13 @@ private:
             }
         }
 
-        if (mute_btn_ != nullptr && mute_icon_img_ != nullptr && mute_label_ != nullptr) {
+        if (mute_btn_ != nullptr && mute_icon_img_ != nullptr) {
             mic_icon_.LoadPng(host_, snap.muted ? "ic_mic_off.png" : "ic_mic_on_cyan.png",
                               mute_icon_img_);
-            lv_label_set_text(mute_label_, snap.muted ? "已静音" : "开麦");
+            lv_obj_center(mute_icon_img_);
             lv_obj_set_style_bg_color(mute_btn_, lv_color_hex(snap.muted ? 0x7F1D1D : 0x0F172A), 0);
             lv_obj_set_style_border_color(mute_btn_,
                                           lv_color_hex(snap.muted ? 0xFB7185 : 0x38BDF8), 0);
-            lv_obj_set_style_text_color(mute_label_,
-                                        lv_color_hex(snap.muted ? 0xFFE4E6 : 0xE0F2FE), 0);
         }
 
         if (bat_chip_ != nullptr) {
@@ -511,10 +492,8 @@ private:
     lv_obj_t* clock_label_ = nullptr;
     lv_obj_t* wx_icon_img_ = nullptr;
     lv_obj_t* wx_temp_label_ = nullptr;
-    lv_obj_t* right_row_ = nullptr;
     lv_obj_t* mute_btn_ = nullptr;
     lv_obj_t* mute_icon_img_ = nullptr;
-    lv_obj_t* mute_label_ = nullptr;
     lv_obj_t* bat_chip_ = nullptr;
     lv_obj_t* bat_shell_ = nullptr;
     lv_obj_t* bat_fill_ = nullptr;

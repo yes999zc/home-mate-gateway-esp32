@@ -66,7 +66,7 @@ def _arc_stroke(
 
 
 def _draw_mic(color_hex: int, slashed: bool) -> Image.Image:
-    size = 18
+    size = 22
     s = size * SS
     im = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
@@ -266,10 +266,10 @@ def _draw_wx_snow() -> Image.Image:
 
 
 ICON_SPECS: dict[str, tuple[int, int, Callable[[], Image.Image]]] = {
-    "ic_mic_on.png": (18, 18, lambda: _draw_mic(0x34D399, False)),
-    "ic_mic_off.png": (18, 18, lambda: _draw_mic(0xFB7185, True)),
-    "ic_mic_on_cyan.png": (18, 18, lambda: _draw_mic(0x38BDF8, False)),
-    "ic_mic_on_ink.png": (18, 18, lambda: _draw_mic(0x202B2D, False)),
+    "ic_mic_on.png": (22, 22, lambda: _draw_mic(0x34D399, False)),
+    "ic_mic_off.png": (22, 22, lambda: _draw_mic(0xFB7185, True)),
+    "ic_mic_on_cyan.png": (22, 22, lambda: _draw_mic(0x38BDF8, False)),
+    "ic_mic_on_ink.png": (22, 22, lambda: _draw_mic(0x202B2D, False)),
     "ic_wave.png": (16, 16, _draw_wave),
     "ic_music.png": (18, 18, _draw_music),
     "ic_heart.png": (24, 24, _draw_heart),
