@@ -78,6 +78,9 @@ WifiProvisioning::~WifiProvisioning() {
             ip_event_instance_ = nullptr;
         }
     }
+    // Prevent any in-flight ReconnectTimerCb error path from re-arming reconnect_timer_
+    // while esp_timer_stop_blocking() / esp_timer_delete() tears it down.
+    portal_active_.store(true, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(timer_mutex_);
         if (reconnect_timer_ != nullptr) {

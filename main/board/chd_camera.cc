@@ -90,7 +90,6 @@ void ChdCamera::AcquirePsramReserveLocked() {
     void* block = heap_caps_malloc(reserve_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (block != nullptr) {
         psram_reserve_ = block;
-        psram_reserve_bytes_ = reserve_bytes;
     } else {
         ESP_LOGW(kTag,
                  "PSRAM reserve (%u B) unavailable (largest_free=%u B); capture will rely on free pool",
@@ -103,7 +102,6 @@ void ChdCamera::ReleasePsramReserveLocked() {
     if (psram_reserve_ != nullptr) {
         heap_caps_free(psram_reserve_);
         psram_reserve_ = nullptr;
-        psram_reserve_bytes_ = 0;
     }
 }
 

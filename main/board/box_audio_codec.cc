@@ -66,55 +66,64 @@ BoxAudioCodec::BoxAudioCodec(i2c_master_bus_handle_t i2c_bus,
     data_if_ = audio_codec_new_i2s_data(&i2s_cfg);
     assert(data_if_ != nullptr);
 
-    audio_codec_i2c_cfg_t i2c_cfg = {};
-    i2c_cfg.port = static_cast<i2c_port_t>(1);
-    i2c_cfg.addr = es8311_addr;
-    i2c_cfg.bus_handle = i2c_bus;
-    out_ctrl_if_ = audio_codec_new_i2c_ctrl(&i2c_cfg);
-    assert(out_ctrl_if_ != nullptr);
+    {
+        // Pause FT6336/IMU I2C1 polling and serialize bus_add_device() against
+        // already-running LVGL timers during codec initialization (P1-1).
+        SharedI2c1PollPauseGuard poll_pause;
+        SharedI2c1AccessGuard i2c_guard;
 
-    gpio_if_ = audio_codec_new_gpio();
-    assert(gpio_if_ != nullptr);
+        audio_codec_i2c_cfg_t i2c_cfg = {};
+        i2c_cfg.port = static_cast<i2c_port_t>(1);
+        i2c_cfg.addr = es8311_addr;
+        i2c_cfg.bus_handle = i2c_bus;
+        out_ctrl_if_ = audio_codec_new_i2c_ctrl(&i2c_cfg);
+        assert(out_ctrl_if_ != nullptr);
 
-    es8311_codec_cfg_t es8311_cfg = {};
-    es8311_cfg.ctrl_if = out_ctrl_if_;
-    es8311_cfg.gpio_if = gpio_if_;
-    es8311_cfg.codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC;
-    es8311_cfg.pa_pin = pa_pin;
-    es8311_cfg.use_mclk = true;
-    es8311_cfg.hw_gain.pa_voltage = pa_voltage;
-    es8311_cfg.hw_gain.codec_dac_voltage = 3.3f;
-    out_codec_if_ = es8311_codec_new(&es8311_cfg);
-    assert(out_codec_if_ != nullptr);
+        gpio_if_ = audio_codec_new_gpio();
+        assert(gpio_if_ != nullptr);
 
-    esp_codec_dev_cfg_t dev_cfg = {};
-    dev_cfg.dev_type = ESP_CODEC_DEV_TYPE_OUT;
-    dev_cfg.codec_if = out_codec_if_;
-    dev_cfg.data_if = data_if_;
-    output_dev_ = esp_codec_dev_new(&dev_cfg);
-    assert(output_dev_ != nullptr);
+        es8311_codec_cfg_t es8311_cfg = {};
+        es8311_cfg.ctrl_if = out_ctrl_if_;
+        es8311_cfg.gpio_if = gpio_if_;
+        es8311_cfg.codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC;
+        es8311_cfg.pa_pin = pa_pin;
+        es8311_cfg.use_mclk = true;
+        es8311_cfg.hw_gain.pa_voltage = pa_voltage;
+        es8311_cfg.hw_gain.codec_dac_voltage = 3.3f;
+        out_codec_if_ = es8311_codec_new(&es8311_cfg);
+        assert(out_codec_if_ != nullptr);
 
-    i2c_cfg.addr = es7210_addr;
-    in_ctrl_if_ = audio_codec_new_i2c_ctrl(&i2c_cfg);
-    assert(in_ctrl_if_ != nullptr);
+        esp_codec_dev_cfg_t dev_cfg = {};
+        dev_cfg.dev_type = ESP_CODEC_DEV_TYPE_OUT;
+        dev_cfg.codec_if = out_codec_if_;
+        dev_cfg.data_if = data_if_;
+        output_dev_ = esp_codec_dev_new(&dev_cfg);
+        assert(output_dev_ != nullptr);
 
-    es7210_codec_cfg_t es7210_cfg = {};
-    es7210_cfg.ctrl_if = in_ctrl_if_;
-    es7210_cfg.mic_selected =
-        ES7210_SEL_MIC1 | ES7210_SEL_MIC2 | ES7210_SEL_MIC3 | ES7210_SEL_MIC4;
-    in_codec_if_ = es7210_codec_new(&es7210_cfg);
-    assert(in_codec_if_ != nullptr);
+        i2c_cfg.addr = es7210_addr;
+        in_ctrl_if_ = audio_codec_new_i2c_ctrl(&i2c_cfg);
+        assert(in_ctrl_if_ != nullptr);
 
-    dev_cfg.dev_type = ESP_CODEC_DEV_TYPE_IN;
-    dev_cfg.codec_if = in_codec_if_;
-    input_dev_ = esp_codec_dev_new(&dev_cfg);
-    assert(input_dev_ != nullptr);
+        es7210_codec_cfg_t es7210_cfg = {};
+        es7210_cfg.ctrl_if = in_ctrl_if_;
+        es7210_cfg.mic_selected =
+            ES7210_SEL_MIC1 | ES7210_SEL_MIC2 | ES7210_SEL_MIC3 | ES7210_SEL_MIC4;
+        in_codec_if_ = es7210_codec_new(&es7210_cfg);
+        assert(in_codec_if_ != nullptr);
+
+        dev_cfg.dev_type = ESP_CODEC_DEV_TYPE_IN;
+        dev_cfg.codec_if = in_codec_if_;
+        input_dev_ = esp_codec_dev_new(&dev_cfg);
+        assert(input_dev_ != nullptr);
+    }
 
     ESP_LOGI(kTag, "BoxAudioCodec ready (%d Hz fixed full-duplex, ref=%d, vol=%d)",
              sample_rate_, input_reference_ ? 1 : 0, OutputVolume());
 }
 
 BoxAudioCodec::~BoxAudioCodec() {
+    SharedI2c1PollPauseGuard poll_pause;
+    SharedI2c1AccessGuard i2c_guard;
     if (output_dev_ != nullptr) {
         esp_codec_dev_close(output_dev_);
         esp_codec_dev_delete(output_dev_);

@@ -428,7 +428,12 @@ private:
             // populates non-zero registers; wait for a genuine gravity reading (>= 200 mg)
             // instead of breaking early on (0, 0, 0) and falling back to stale NVS rot_180.
             for (int i = 0; i < 10; ++i) {
-                if (imu_.ReadAccelMg(&ax, &ay, &az)) {
+                bool read_ok = false;
+                {
+                    SharedI2c1AccessGuard i2c_guard;
+                    read_ok = imu_.ReadAccelMg(&ax, &ay, &az);
+                }
+                if (read_ok) {
                     const int32_t l1_mg = std::abs(static_cast<int32_t>(ax)) +
                                           std::abs(static_cast<int32_t>(ay)) +
                                           std::abs(static_cast<int32_t>(az));

@@ -74,7 +74,6 @@ private:
     // Boot-reserved contiguous PSRAM slab handed off to esp_camera_init() and
     // re-acquired on standby to prevent long-uptime PSRAM fragmentation OOM (P1-1).
     void* psram_reserve_ = nullptr;
-    size_t psram_reserve_bytes_ = 0;
 };
 
 }  // namespace hm
