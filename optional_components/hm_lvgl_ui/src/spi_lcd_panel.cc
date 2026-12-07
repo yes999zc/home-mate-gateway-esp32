@@ -106,7 +106,8 @@ bool SpiLcdPanel::Init(const SpiLcdConfig& cfg) {
 
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     port_cfg.task_priority = 4;
-    port_cfg.task_stack = 8192;
+    // 16 KB stack gives ample headroom for LVGL 9.5 draw + lodepng RGBA decode + cbin font + logging.
+    port_cfg.task_stack = 16384;
     port_cfg.task_affinity = 1;
     port_cfg.timer_period_ms = 10;
     ESP_ERROR_CHECK(lvgl_port_init(&port_cfg));

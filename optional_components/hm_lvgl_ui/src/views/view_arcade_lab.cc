@@ -3,6 +3,7 @@
 // Collapsible Geek Diagnostics Drawer (RSSI / SRAM / PSRAM / TX-RX / BAT / Camera + cam_flip + UiLog).
 
 #include "phase_b_view.h"
+#include "touch_ft6336.h"
 #include "ui/ui_log.h"
 
 #include <algorithm>
@@ -13,6 +14,10 @@ namespace hm {
 
 namespace {
 
+constexpr int32_t kTopBarHeight = 52;
+constexpr int32_t kVisualArenaHeight = 320 - kTopBarHeight;  // 268 px below top bar
+constexpr float kArenaYScale =
+    static_cast<float>(kVisualArenaHeight) / static_cast<float>(FlappyXiaoRuiGame::kArenaHeight);
 constexpr uint32_t kTopBarBg = 0x111827;
 constexpr uint32_t kArenaBg = 0x0F172A;
 constexpr uint32_t kPipeGreen = 0x22C55E;
@@ -27,10 +32,10 @@ public:
         root_ = parent;
         const lv_font_t* font = host_->ActiveFont();
 
-        // 1. 480x286 Game Arena at y = 34
+        // 1. 480x268 Game Arena below 52 px top bar
         arena_ = lv_obj_create(root_);
-        lv_obj_set_pos(arena_, 0, 34);
-        lv_obj_set_size(arena_, FlappyXiaoRuiGame::kArenaWidth, FlappyXiaoRuiGame::kArenaHeight);
+        lv_obj_set_pos(arena_, 0, kTopBarHeight);
+        lv_obj_set_size(arena_, FlappyXiaoRuiGame::kArenaWidth, kVisualArenaHeight);
         lv_obj_set_style_radius(arena_, 0, 0);
         lv_obj_set_style_bg_color(arena_, lv_color_hex(kArenaBg), 0);
         lv_obj_set_style_bg_opa(arena_, LV_OPA_COVER, 0);
@@ -91,10 +96,10 @@ public:
         lv_obj_align(prompt_label_, LV_ALIGN_CENTER, 0, -24);
         lv_obj_remove_flag(prompt_label_, LV_OBJ_FLAG_CLICKABLE);
 
-        // 2. Top 34 px mode switcher & diagnostics button bar
+        // 2. Top 52 px mode switcher & diagnostics button bar (44 px tall finger-friendly buttons)
         top_bar_ = lv_obj_create(root_);
         lv_obj_set_pos(top_bar_, 0, 0);
-        lv_obj_set_size(top_bar_, LV_HOR_RES, 34);
+        lv_obj_set_size(top_bar_, LV_HOR_RES, kTopBarHeight);
         lv_obj_set_style_radius(top_bar_, 0, 0);
         lv_obj_set_style_bg_color(top_bar_, lv_color_hex(kTopBarBg), 0);
         lv_obj_set_style_bg_opa(top_bar_, LV_OPA_COVER, 0);
@@ -103,19 +108,19 @@ public:
         lv_obj_set_style_border_color(top_bar_, lv_color_hex(0x1E293B), 0);
         lv_obj_set_style_pad_all(top_bar_, 0, 0);
         lv_obj_remove_flag(top_bar_, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_remove_flag(top_bar_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_CLICKABLE);
 
         auto make_tab = [this, font](int x, int w, const char* txt, lv_event_cb_t cb,
                                      lv_obj_t** out_lbl) -> lv_obj_t* {
             lv_obj_t* btn = lv_obj_create(top_bar_);
             lv_obj_set_pos(btn, x, 4);
-            lv_obj_set_size(btn, w, 26);
-            lv_obj_set_style_radius(btn, 6, 0);
+            lv_obj_set_size(btn, w, 44);
+            lv_obj_set_ext_click_area(btn, 4);
+            lv_obj_set_style_radius(btn, 8, 0);
             lv_obj_set_style_border_width(btn, 1, 0);
             lv_obj_set_style_pad_all(btn, 0, 0);
             lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
             lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_add_flag(btn, LV_OBJ_FLAG_EVENT_BUBBLE);
             lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, this);
 
             lv_obj_t* lbl = lv_label_create(btn);
@@ -127,56 +132,56 @@ public:
             return btn;
         };
 
-        flappy_tab_ = make_tab(6, 98, "穿管 Flappy", SelectFlappyCb, &flappy_tab_lbl_);
-        tilt_tab_ = make_tab(108, 96, "陀螺吃星", SelectTiltCb, &tilt_tab_lbl_);
+        flappy_tab_ = make_tab(6, 114, "穿管飞翔", SelectFlappyCb, &flappy_tab_lbl_);
+        tilt_tab_ = make_tab(126, 114, "陀螺吃星", SelectTiltCb, &tilt_tab_lbl_);
 
         score_label_ = lv_label_create(top_bar_);
-        lv_obj_set_pos(score_label_, 208, 7);
-        lv_obj_set_width(score_label_, 172);
+        lv_obj_set_pos(score_label_, 244, 14);
+        lv_obj_set_width(score_label_, 136);
         lv_obj_set_style_text_align(score_label_, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_font(score_label_, font, 0);
         lv_obj_set_style_text_color(score_label_, lv_color_hex(kStarGold), 0);
         lv_label_set_text(score_label_, "得分 0");
 
-        diag_btn_ = make_tab(386, 88, LV_SYMBOL_SETTINGS " 诊断", ToggleDrawerCb, &diag_btn_lbl_);
+        diag_btn_ = make_tab(384, 90, LV_SYMBOL_SETTINGS " 诊断", ToggleDrawerCb, &diag_btn_lbl_);
 
-        // 3. Collapsible Geek Diagnostics Drawer (hidden by default)
+        // 3. Collapsible Geek Diagnostics Drawer (hidden by default; y=54..286 strictly above dots_bar_)
         drawer_ = lv_obj_create(root_);
-        lv_obj_set_pos(drawer_, 168, 36);
-        lv_obj_set_size(drawer_, 306, 266);
+        lv_obj_set_pos(drawer_, 168, kTopBarHeight + 2);
+        lv_obj_set_size(drawer_, 306, 232);
         lv_obj_set_style_radius(drawer_, 10, 0);
         lv_obj_set_style_bg_color(drawer_, lv_color_hex(0x0B1120), 0);
         lv_obj_set_style_bg_opa(drawer_, LV_OPA_90, 0);
         lv_obj_set_style_border_width(drawer_, 1, 0);
         lv_obj_set_style_border_color(drawer_, lv_color_hex(kAccentCyan), 0);
-        lv_obj_set_style_pad_all(drawer_, 8, 0);
+        lv_obj_set_style_pad_all(drawer_, 6, 0);
         lv_obj_remove_flag(drawer_, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(drawer_, LV_OBJ_FLAG_HIDDEN);
 
         diag_stats_label_ = lv_label_create(drawer_);
         lv_obj_set_pos(diag_stats_label_, 2, 0);
-        lv_obj_set_width(diag_stats_label_, 286);
+        lv_obj_set_width(diag_stats_label_, 290);
         lv_obj_set_style_text_font(diag_stats_label_, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(diag_stats_label_, lv_color_hex(0xBAE6FD), 0);
         lv_label_set_text(diag_stats_label_, "RSSI --  SRAM --  PSRAM --");
 
         cam_flip_label_ = lv_label_create(drawer_);
-        lv_obj_set_pos(cam_flip_label_, 2, 46);
-        lv_obj_set_width(cam_flip_label_, 210);
+        lv_obj_set_pos(cam_flip_label_, 2, 54);
+        lv_obj_set_width(cam_flip_label_, 214);
         lv_obj_set_style_text_font(cam_flip_label_, font, 0);
         lv_obj_set_style_text_color(cam_flip_label_, lv_color_hex(0xF8FAFC), 0);
         lv_label_set_text(cam_flip_label_, "摄像头翻转");
 
         cam_flip_sw_ = lv_switch_create(drawer_);
-        lv_obj_set_pos(cam_flip_sw_, 236, 44);
-        lv_obj_set_size(cam_flip_sw_, 48, 24);
+        lv_obj_set_pos(cam_flip_sw_, 238, 52);
+        lv_obj_set_size(cam_flip_sw_, 48, 22);
         lv_obj_add_flag(cam_flip_sw_, LV_OBJ_FLAG_EVENT_BUBBLE);
         lv_obj_add_event_cb(cam_flip_sw_, CamFlipSwitchCb, LV_EVENT_VALUE_CHANGED, this);
 
         for (int i = 0; i < 6; ++i) {
             log_labels_[i] = lv_label_create(drawer_);
-            lv_obj_set_pos(log_labels_[i], 2, 78 + i * 28);
-            lv_obj_set_size(log_labels_[i], 286, 26);
+            lv_obj_set_pos(log_labels_[i], 2, 80 + i * 22);
+            lv_obj_set_size(log_labels_[i], 290, 20);
             lv_label_set_long_mode(log_labels_[i], LV_LABEL_LONG_DOT);
             lv_obj_set_style_text_font(log_labels_[i], font, 0);
             lv_obj_set_style_text_color(log_labels_[i], lv_color_hex(0xCBD5E1), 0);
@@ -185,6 +190,7 @@ public:
 
         last_step_ms_ = snap.now_ms;
         last_snap_ = snap;
+        lv_obj_move_foreground(top_bar_);
         ApplyModeLocked(false);
         UpdateDiagnosticsLocked(snap);
         RenderGameLocked();
@@ -250,6 +256,11 @@ public:
     void OnImuSample(int16_t ax_mg, int16_t ay_mg, int16_t az_mg, bool rotated_180) override {
         (void)az_mg;
         if (host_ == nullptr || !tilt_mode_ || drawer_open_) return;
+        if (need_tilt_zero_) {
+            host_->TiltGame().CalibrateNeutral(ax_mg, ay_mg, rotated_180);
+            need_tilt_zero_ = false;
+            return;
+        }
         host_->TiltGame().StepImu(ax_mg, ay_mg, rotated_180);
     }
 
@@ -267,10 +278,30 @@ public:
 
 private:
     void ApplyModeLocked(bool tilt) {
+        const bool changed = (tilt_mode_ != tilt);
         tilt_mode_ = tilt;
+        if (drawer_open_ && drawer_ != nullptr) {
+            drawer_open_ = false;
+            lv_obj_add_flag(drawer_, LV_OBJ_FLAG_HIDDEN);
+            if (diag_btn_ != nullptr) {
+                lv_obj_set_style_bg_color(diag_btn_, lv_color_hex(0x1E293B), 0);
+            }
+        }
         if (host_ != nullptr) {
             host_->TiltGame().SetActive(tilt_mode_);
             host_->SetGameImuFlags(tilt_mode_, tilt_mode_);
+            if (tilt_mode_) {
+                if (changed) {
+                    host_->FlappyGame().Reset();
+                    host_->TiltGame().Reset();
+                } else {
+                    host_->TiltGame().ClearCalibration();
+                }
+                need_tilt_zero_ = true;
+            } else if (changed) {
+                host_->FlappyGame().Reset();
+                need_tilt_zero_ = false;
+            }
         }
         if (flappy_tab_ != nullptr && tilt_tab_ != nullptr) {
             lv_obj_set_style_bg_color(flappy_tab_,
@@ -295,28 +326,43 @@ private:
         RenderGameLocked();
     }
 
+    static int32_t ScaleArenaY(float y) {
+        return static_cast<int32_t>(std::lround(y * kArenaYScale));
+    }
+
     void RenderGameLocked() {
         if (host_ == nullptr || player_img_ == nullptr) return;
         char sbuf[40];
         if (tilt_mode_) {
             const auto& g = host_->TiltGame();
-            lv_obj_set_pos(player_img_, static_cast<int32_t>(std::lround(g.player_x())),
-                           static_cast<int32_t>(std::lround(g.player_y())));
+            const int32_t max_py = kVisualArenaHeight - ui_assets::kS5GameIconHeight;
+            const int32_t py = std::clamp<int32_t>(ScaleArenaY(g.player_y()), 0, max_py);
+            lv_obj_set_pos(player_img_, static_cast<int32_t>(std::lround(g.player_x())), py);
             if (star_obj_ != nullptr) {
+                const int32_t star_d = static_cast<int32_t>(TiltStarGame::kStarRadius * 2.0f);
+                const int32_t sy = std::clamp<int32_t>(
+                    ScaleArenaY(g.star_y()) - static_cast<int32_t>(TiltStarGame::kStarRadius),
+                    0, kVisualArenaHeight - star_d);
                 lv_obj_set_pos(star_obj_,
                                static_cast<int32_t>(std::lround(g.star_x() - TiltStarGame::kStarRadius)),
-                               static_cast<int32_t>(std::lround(g.star_y() - TiltStarGame::kStarRadius)));
+                               sy);
             }
-            std::snprintf(sbuf, sizeof(sbuf), "吃星 %u  最高 %u",
+            std::snprintf(sbuf, sizeof(sbuf), "吃星 %u / %u",
                           static_cast<unsigned>(g.score()),
                           static_cast<unsigned>(g.high_score()));
             if (prompt_label_ != nullptr) {
-                lv_obj_add_flag(prompt_label_, LV_OBJ_FLAG_HIDDEN);
+                if (g.score() == 0) {
+                    lv_label_set_text(prompt_label_, "倾斜机身滚珠吃星 · 点击重置");
+                    lv_obj_remove_flag(prompt_label_, LV_OBJ_FLAG_HIDDEN);
+                } else {
+                    lv_obj_add_flag(prompt_label_, LV_OBJ_FLAG_HIDDEN);
+                }
             }
         } else {
             const auto& g = host_->FlappyGame();
-            lv_obj_set_pos(player_img_, static_cast<int32_t>(std::lround(g.player_x())),
-                           static_cast<int32_t>(std::lround(g.player_y())));
+            const int32_t max_py = kVisualArenaHeight - ui_assets::kS5GameIconHeight;
+            const int32_t py = std::clamp<int32_t>(ScaleArenaY(g.player_y()), 0, max_py);
+            lv_obj_set_pos(player_img_, static_cast<int32_t>(std::lround(g.player_x())), py);
             const auto& pipes = g.pipes();
             for (size_t i = 0; i < FlappyXiaoRuiGame::kMaxPipes; ++i) {
                 const auto& p = pipes[i];
@@ -327,12 +373,13 @@ private:
                 }
                 const int32_t px = static_cast<int32_t>(std::lround(p.x));
                 const int32_t pw = static_cast<int32_t>(FlappyXiaoRuiGame::kPipeWidth);
-                const int32_t top_h = std::max<int32_t>(
-                    0, static_cast<int32_t>(std::lround(p.gap_center_y - FlappyXiaoRuiGame::kPipeGap * 0.5f)));
-                const int32_t bot_y = static_cast<int32_t>(
-                    std::lround(p.gap_center_y + FlappyXiaoRuiGame::kPipeGap * 0.5f));
-                const int32_t bot_h =
-                    std::max<int32_t>(0, FlappyXiaoRuiGame::kArenaHeight - bot_y);
+                const int32_t top_h = std::clamp<int32_t>(
+                    ScaleArenaY(p.gap_center_y - FlappyXiaoRuiGame::kPipeGap * 0.5f),
+                    0, kVisualArenaHeight);
+                const int32_t bot_y = std::clamp<int32_t>(
+                    ScaleArenaY(p.gap_center_y + FlappyXiaoRuiGame::kPipeGap * 0.5f),
+                    0, kVisualArenaHeight);
+                const int32_t bot_h = std::max<int32_t>(0, kVisualArenaHeight - bot_y);
 
                 lv_obj_set_pos(pipe_top_[i], px, 0);
                 lv_obj_set_size(pipe_top_[i], pw, top_h);
@@ -342,7 +389,7 @@ private:
                 lv_obj_set_size(pipe_bot_[i], pw, bot_h);
                 lv_obj_remove_flag(pipe_bot_[i], LV_OBJ_FLAG_HIDDEN);
             }
-            std::snprintf(sbuf, sizeof(sbuf), "穿管 %u  最高 %u",
+            std::snprintf(sbuf, sizeof(sbuf), "穿管 %u / %u",
                           static_cast<unsigned>(g.score()),
                           static_cast<unsigned>(g.high_score()));
             if (prompt_label_ != nullptr) {
@@ -368,10 +415,22 @@ private:
     void UpdateDiagnosticsLocked(const PhaseBStateSnapshot& snap) {
         if (drawer_ == nullptr) return;
         if (diag_stats_label_ != nullptr) {
-            char buf[160];
+            const TouchFilterStats tp = hm::GetTouchFilterStats();
+            char tp_buf[48];
+            if (tp.locked_notches > 0) {
+                std::snprintf(tp_buf, sizeof(tp_buf), "TP N%u(%u,%u) -%lu",
+                              static_cast<unsigned>(tp.locked_notches),
+                              static_cast<unsigned>(tp.primary_notch_x),
+                              static_cast<unsigned>(tp.primary_notch_y),
+                              static_cast<unsigned long>(tp.suppressed_points));
+            } else {
+                std::snprintf(tp_buf, sizeof(tp_buf), "TP ok -%lu",
+                              static_cast<unsigned long>(tp.suppressed_points));
+            }
+            char buf[200];
             if (snap.telemetry.has_battery) {
                 std::snprintf(buf, sizeof(buf),
-                              "RSSI %d  SRAM %uK  PSRAM %uK\nTX %u  RX %u  BAT %u%%%s  BL %u%%",
+                              "RSSI %d  SRAM %uK  PSRAM %uK\nTX %u  RX %u  BAT %u%%%s  BL %u%%\n%s",
                               snap.telemetry.wifi_rssi,
                               static_cast<unsigned>(snap.telemetry.free_sram_kb),
                               static_cast<unsigned>(snap.telemetry.free_psram_kb),
@@ -379,16 +438,18 @@ private:
                               static_cast<unsigned>(snap.telemetry.playback_chunks),
                               static_cast<unsigned>(snap.telemetry.battery_pct),
                               snap.telemetry.charging ? "+" : "",
-                              static_cast<unsigned>(snap.brightness_pct));
+                              static_cast<unsigned>(snap.brightness_pct),
+                              tp_buf);
             } else {
                 std::snprintf(buf, sizeof(buf),
-                              "RSSI %d  SRAM %uK  PSRAM %uK\nTX %u  RX %u  BL %u%%",
+                              "RSSI %d  SRAM %uK  PSRAM %uK\nTX %u  RX %u  BL %u%%\n%s",
                               snap.telemetry.wifi_rssi,
                               static_cast<unsigned>(snap.telemetry.free_sram_kb),
                               static_cast<unsigned>(snap.telemetry.free_psram_kb),
                               static_cast<unsigned>(snap.telemetry.uplink_chunks),
                               static_cast<unsigned>(snap.telemetry.playback_chunks),
-                              static_cast<unsigned>(snap.brightness_pct));
+                              static_cast<unsigned>(snap.brightness_pct),
+                              tp_buf);
             }
             lv_label_set_text(diag_stats_label_, buf);
         }
@@ -438,6 +499,7 @@ private:
         self->host_->NotifyTouchActivity();
         if (self->tilt_mode_) {
             self->host_->TiltGame().Reset();
+            self->need_tilt_zero_ = true;
         } else {
             auto& g = self->host_->FlappyGame();
             if (g.state() == FlappyXiaoRuiGame::State::kGameOver) {
@@ -519,6 +581,7 @@ private:
     PhaseBStateSnapshot last_snap_;
     UiLogLine log_snap_[6];
     bool tilt_mode_ = false;
+    bool need_tilt_zero_ = false;
     bool drawer_open_ = false;
     bool updating_switch_ = false;
     uint64_t last_step_ms_ = 0;

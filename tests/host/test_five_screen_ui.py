@@ -388,6 +388,21 @@ int main() {
         assert(tilt.vx() < 0.0f && tilt.vy() < 0.0f);
         assert(std::fabs(rot_vx + tilt.vx()) < 1e-4f);
         assert(std::fabs(rot_vy + tilt.vy()) < 1e-4f);
+
+        // Upright 180-deg stand calibration: resting ay=-1000mg stays centered (zero drift),
+        // and tilting +/-250mg around neutral moves the player smoothly in both directions.
+        tilt.Reset();
+        tilt.SpawnStar(440.0f, 240.0f);
+        tilt.CalibrateNeutral(0, -1000, true);
+        assert(tilt.is_calibrated());
+        const float cal_x = tilt.player_x();
+        const float cal_y = tilt.player_y();
+        tilt.StepImu(10, -980, true);  // within 80 mg deadzone of upright neutral
+        assert(tilt.vx() == 0.0f && tilt.vy() == 0.0f);
+        assert(tilt.player_x() == cal_x && tilt.player_y() == cal_y);
+        tilt.StepImu(-300, -700, true);  // relative eff_x=+300, eff_y=-300
+        assert(tilt.vx() > 0.0f && tilt.vy() < 0.0f);
+        assert(tilt.player_x() > cal_x && tilt.player_y() < cal_y);
     }
 
     // 6. BacklightPowerPolicy: levels {25,60,95}, NVS sanitize, 60s discharge dim, restore

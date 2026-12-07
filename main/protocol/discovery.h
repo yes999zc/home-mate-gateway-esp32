@@ -48,6 +48,39 @@ inline std::vector<DiscoveredCore> RankCoreCandidates(std::vector<DiscoveredCore
     return candidates;
 }
 
+// Pure host-testable stable ranking with session unauthorized-host demotion:
+// Any Core host that already rejected our provisioned auth_token with "unauthorized"
+// during the current session is demoted to score 0 so reconnects immediately prefer
+// lan_gateway_exempt or non-auth Cores instead of repeatedly colliding on a stale NVS token.
+inline std::vector<DiscoveredCore> RankCoreCandidatesWithExclusions(
+    std::vector<DiscoveredCore> candidates, bool has_auth_token,
+    const std::vector<std::string>& unauthorized_hosts) {
+    auto effective_score = [has_auth_token, &unauthorized_hosts](const DiscoveredCore& c) -> int {
+        const bool rejected =
+            std::find(unauthorized_hosts.begin(), unauthorized_hosts.end(), c.host_ip) !=
+            unauthorized_hosts.end();
+        if (rejected) {
+            return 0;
+        }
+        return ScoreCoreCandidate(c, has_auth_token);
+    };
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [&effective_score](const DiscoveredCore& a, const DiscoveredCore& b) {
+                         return effective_score(a) > effective_score(b);
+                     });
+    return candidates;
+}
+
+// Pure host-testable policy for stale NVS auth_token fallback against hm-core:
+// hm-core only applies `lan_gateway_exempt` when `Hello.auth_token` is omitted (`None`).
+// If a Core advertises `lan_gateway_exempt` (or `!auth_required`) and rejects a stale
+// provisioned token with "unauthorized", retry once with an empty token before failing over.
+inline bool ShouldRetryWithoutAuthToken(const DiscoveredCore& target, bool has_auth_token,
+                                        bool rejected_unauthorized) {
+    return rejected_unauthorized && has_auth_token &&
+           (target.lan_gateway_exempt || !target.auth_required);
+}
+
 // Pure host-testable selector: picks the highest-ranked candidate (first seen wins ties).
 inline bool SelectBestCoreCandidate(const std::vector<DiscoveredCore>& candidates,
                                     bool has_auth_token,

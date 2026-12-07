@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure C++ host-testable RGB565 pixel conversion & contain-scaling helpers for DisplayImage.
+// Pure C++ host-testable RGB565 pixel conversion (with 4x4 Bayer ordered dithering)
+// and bilinear contain-scaling helpers for DisplayImage & UI assets.
 
 #ifndef HM_LVGL_UI_DISPLAY_IMAGE_RGB565_H_
 #define HM_LVGL_UI_DISPLAY_IMAGE_RGB565_H_
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 
 namespace hm {
@@ -14,6 +16,26 @@ inline uint16_t PackRgb565(uint8_t r, uint8_t g, uint8_t b) {
     return static_cast<uint16_t>(((static_cast<uint16_t>(r) & 0xF8U) << 8) |
                                  ((static_cast<uint16_t>(g) & 0xFCU) << 3) |
                                  (static_cast<uint16_t>(b) >> 3));
+}
+
+// 4x4 Bayer ordered dithering into RGB565:
+//   - Eliminates visible 16-bit color banding on smooth warm/skin gradients.
+//   - Preserves exact RGB565 grid points (multiples of 8 for R/B, multiples of 4 for G)
+//     as well as 0 and 255 endpoints with zero distortion.
+inline uint16_t PackRgb565Dithered(uint8_t r, uint8_t g, uint8_t b, uint32_t x, uint32_t y) {
+    static constexpr uint8_t kBayer4x4[4][4] = {
+        {0, 8, 2, 10},
+        {12, 4, 14, 6},
+        {3, 11, 1, 9},
+        {15, 7, 13, 5},
+    };
+    const uint32_t t = kBayer4x4[y & 3U][x & 3U];
+    const uint32_t d_rb = t >> 1;  // 0..7
+    const uint32_t d_g = t >> 2;   // 0..3
+    const uint8_t rd = static_cast<uint8_t>(std::min<uint32_t>(255U, static_cast<uint32_t>(r) + d_rb));
+    const uint8_t gd = static_cast<uint8_t>(std::min<uint32_t>(255U, static_cast<uint32_t>(g) + d_g));
+    const uint8_t bd = static_cast<uint8_t>(std::min<uint32_t>(255U, static_cast<uint32_t>(b) + d_rb));
+    return PackRgb565(rd, gd, bd);
 }
 
 // Convert tightly packed R,G,B,A pixels (as emitted by LVGL's lodepng_decode32, 4 * w bytes/row)
@@ -34,7 +56,7 @@ inline void ConvertRgba8888ToRgb565OnBlack(const uint8_t* rgba,
             const uint8_t r = static_cast<uint8_t>((srow[x * 4 + 0] * a) / 255U);
             const uint8_t g = static_cast<uint8_t>((srow[x * 4 + 1] * a) / 255U);
             const uint8_t b = static_cast<uint8_t>((srow[x * 4 + 2] * a) / 255U);
-            drow[x] = PackRgb565(r, g, b);
+            drow[x] = PackRgb565Dithered(r, g, b, x, y);
         }
     }
 }
@@ -61,7 +83,7 @@ inline void ConvertRgba8888ToRgb565A8(const uint8_t* rgba,
             const uint8_t g = srow[x * 4 + 1];
             const uint8_t b = srow[x * 4 + 2];
             const uint8_t a = srow[x * 4 + 3];
-            drow[x] = PackRgb565(r, g, b);
+            drow[x] = PackRgb565Dithered(r, g, b, x, y);
             arow[x] = a;
         }
     }
@@ -100,7 +122,7 @@ inline void ComputeContainTargetSize(uint32_t src_w,
 }
 
 // Blit a rectangular MCU tile emitted by LVGL's tjpgd (JD_FORMAT == 0 -> B, G, R bytes per pixel)
-// into a flat RGB565 framebuffer with bounds clamping.
+// into a flat RGB565 framebuffer with Bayer dithering and bounds clamping.
 inline void BlitTjpgdBgr888RectToRgb565(const uint8_t* bgr_tile,
                                         uint32_t left,
                                         uint32_t top,
@@ -127,15 +149,15 @@ inline void BlitTjpgdBgr888RectToRgb565(const uint8_t* bgr_tile,
             const uint8_t r = p[2];
             p += 3;
             if (x < dst_w) {
-                row[x] = PackRgb565(r, g, b);
+                row[x] = PackRgb565Dithered(r, g, b, x, y);
             }
         }
     }
 }
 
-// Blit & nearest-sample downscale a rectangular MCU tile from source (src_w x src_h)
-// directly into a target RGB565 buffer (dst_w x dst_h), avoiding oversized PSRAM allocation
-// for VGA 640x480 camera shutter previews while JD_USE_SCALE == 0.
+// Blit & 2x2 bilinearly downscale a rectangular MCU tile from source (src_w x src_h)
+// directly into a target RGB565 buffer (dst_w x dst_h) with Bayer dithering, avoiding
+// oversized PSRAM allocation and nearest-neighbor aliasing on VGA 640x480 camera previews.
 inline void BlitTjpgdBgr888RectScaledToRgb565(const uint8_t* bgr_tile,
                                               uint32_t left,
                                               uint32_t top,
@@ -173,13 +195,40 @@ inline void BlitTjpgdBgr888RectScaledToRgb565(const uint8_t* bgr_tile,
                    ((static_cast<uint64_t>(clamped_right + 1U) * dst_w - 1ULL) / src_w) + 1ULL));
 
     for (uint32_t dy = dy_begin; dy < dy_end; ++dy) {
-        const uint32_t sy = static_cast<uint32_t>((static_cast<uint64_t>(dy) * src_h) / dst_h);
-        const uint8_t* srow = bgr_tile + static_cast<size_t>(sy - top) * rect_w * 3U;
+        const uint64_t sy_fp = (static_cast<uint64_t>(dy) * src_h << 8) / dst_h;
+        const uint32_t sy0 = std::clamp<uint32_t>(static_cast<uint32_t>(sy_fp >> 8), top, clamped_bottom);
+        const uint32_t sy1 = std::min<uint32_t>(sy0 + 1U, clamped_bottom);
+        const uint32_t wy1 = (sy1 == sy0) ? 0U : static_cast<uint32_t>(sy_fp & 0xFFU);
+        const uint32_t wy0 = 256U - wy1;
+
+        const uint8_t* row0 = bgr_tile + static_cast<size_t>(sy0 - top) * rect_w * 3U;
+        const uint8_t* row1 = bgr_tile + static_cast<size_t>(sy1 - top) * rect_w * 3U;
         uint16_t* drow = dst_rgb565 + static_cast<size_t>(dy) * dst_w;
+
         for (uint32_t dx = dx_begin; dx < dx_end; ++dx) {
-            const uint32_t sx = static_cast<uint32_t>((static_cast<uint64_t>(dx) * src_w) / dst_w);
-            const uint8_t* px = srow + static_cast<size_t>(sx - left) * 3U;
-            drow[dx] = PackRgb565(px[2], px[1], px[0]);
+            const uint64_t sx_fp = (static_cast<uint64_t>(dx) * src_w << 8) / dst_w;
+            const uint32_t sx0 = std::clamp<uint32_t>(static_cast<uint32_t>(sx_fp >> 8), left, clamped_right);
+            const uint32_t sx1 = std::min<uint32_t>(sx0 + 1U, clamped_right);
+            const uint32_t wx1 = (sx1 == sx0) ? 0U : static_cast<uint32_t>(sx_fp & 0xFFU);
+            const uint32_t wx0 = 256U - wx1;
+
+            const uint8_t* p00 = row0 + static_cast<size_t>(sx0 - left) * 3U;
+            const uint8_t* p10 = row0 + static_cast<size_t>(sx1 - left) * 3U;
+            const uint8_t* p01 = row1 + static_cast<size_t>(sx0 - left) * 3U;
+            const uint8_t* p11 = row1 + static_cast<size_t>(sx1 - left) * 3U;
+
+            const uint32_t w00 = wx0 * wy0;
+            const uint32_t w10 = wx1 * wy0;
+            const uint32_t w01 = wx0 * wy1;
+            const uint32_t w11 = wx1 * wy1;
+
+            const uint8_t b = static_cast<uint8_t>(
+                (p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11 + 32768U) >> 16);
+            const uint8_t g = static_cast<uint8_t>(
+                (p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11 + 32768U) >> 16);
+            const uint8_t r = static_cast<uint8_t>(
+                (p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11 + 32768U) >> 16);
+            drow[dx] = PackRgb565Dithered(r, g, b, dx, dy);
         }
     }
 }

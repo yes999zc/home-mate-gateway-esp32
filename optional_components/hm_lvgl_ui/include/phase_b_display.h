@@ -139,6 +139,7 @@ private:
     void HideToastLocked();
 
     static void IndevEventCb(lv_event_t* e);
+    static void DotsBarClickCb(lv_event_t* e);
     static void MediaTapCb(lv_event_t* e);
     static void MediaTimerCb(lv_timer_t* timer);
     static void ShutterTimerCb(lv_timer_t* timer);

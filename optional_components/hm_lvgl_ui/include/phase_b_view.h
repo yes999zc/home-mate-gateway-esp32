@@ -176,6 +176,12 @@ struct ManagedRgb565A8Sprite {
         return true;
     }
 
+    void HideOnly() {
+        if (img_obj != nullptr) {
+            lv_obj_add_flag(img_obj, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
     void HideAndUnload(bool clear_obj_ptr = false) {
         if (img_obj != nullptr) {
             lv_obj_add_flag(img_obj, LV_OBJ_FLAG_HIDDEN);
@@ -196,6 +202,121 @@ struct ManagedRgb565A8Sprite {
         loaded_name.clear();
         if (clear_obj_ptr) {
             img_obj = nullptr;
+        }
+    }
+};
+
+// Bounded LRU cache of small RGB565A8 face-diff sprites (~11 KB each, max 4 slots = ~44 KB)
+// so blink and lip-sync transitions never block taskLVGL with synchronous lodepng decodes.
+// Every slot is evicted & freed cleanly on OnHide().
+template <size_t kCapacity = 4>
+struct ManagedRgb565A8SpriteCache {
+    struct Entry {
+        uint8_t* buf = nullptr;
+        lv_image_dsc_t dsc = {};
+        std::string name;
+        uint32_t last_use = 0;
+    };
+
+    std::array<Entry, kCapacity> entries_{};
+    lv_obj_t* img_obj_ = nullptr;
+    uint32_t use_clock_ = 0;
+    int active_idx_ = -1;
+
+    bool ShowPng(PhaseBViewHost* host, const char* filename, lv_obj_t* target_img) {
+        if (host == nullptr || filename == nullptr || target_img == nullptr) {
+            return false;
+        }
+        img_obj_ = target_img;
+        ++use_clock_;
+
+        for (size_t i = 0; i < kCapacity; ++i) {
+            if (entries_[i].buf != nullptr && entries_[i].name == filename) {
+                entries_[i].last_use = use_clock_;
+                if (active_idx_ != static_cast<int>(i)) {
+                    lv_image_set_src(img_obj_, &entries_[i].dsc);
+                    active_idx_ = static_cast<int>(i);
+                }
+                lv_obj_remove_flag(img_obj_, LV_OBJ_FLAG_HIDDEN);
+                return true;
+            }
+        }
+
+        // Pick an empty slot or evict least-recently-used slot BEFORE decoding.
+        size_t slot = 0;
+        uint32_t oldest = UINT32_MAX;
+        for (size_t i = 0; i < kCapacity; ++i) {
+            if (entries_[i].buf == nullptr) {
+                slot = i;
+                break;
+            }
+            if (entries_[i].last_use < oldest) {
+                oldest = entries_[i].last_use;
+                slot = i;
+            }
+        }
+        if (entries_[slot].buf != nullptr) {
+            if (active_idx_ == static_cast<int>(slot) && img_obj_ != nullptr) {
+                lv_image_set_src(img_obj_, nullptr);
+                active_idx_ = -1;
+            }
+            lv_image_cache_drop(&entries_[slot].dsc);
+            heap_caps_free(entries_[slot].buf);
+            entries_[slot] = Entry{};
+        }
+
+        const void* ptr = nullptr;
+        size_t sz = 0;
+        if (!host->ResolveAsset(filename, &ptr, &sz) || ptr == nullptr || sz == 0) {
+            return false;
+        }
+        DecodedRgb565A8Image dec;
+        std::string err;
+        if (!DecodePngToRgb565A8Locked(static_cast<const uint8_t*>(ptr), sz, &dec, &err)) {
+            return false;
+        }
+        Entry& e = entries_[slot];
+        e.buf = dec.rgb565a8_buf;
+        std::memset(&e.dsc, 0, sizeof(e.dsc));
+        e.dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+        e.dsc.header.cf = LV_COLOR_FORMAT_RGB565A8;
+        e.dsc.header.w = dec.width;
+        e.dsc.header.h = dec.height;
+        e.dsc.header.stride = dec.stride;
+        e.dsc.data = e.buf;
+        e.dsc.data_size = dec.byte_size;
+        e.name = filename;
+        e.last_use = use_clock_;
+
+        lv_image_set_src(img_obj_, &e.dsc);
+        active_idx_ = static_cast<int>(slot);
+        lv_obj_remove_flag(img_obj_, LV_OBJ_FLAG_HIDDEN);
+        return true;
+    }
+
+    void HideOnly() {
+        if (img_obj_ != nullptr) {
+            lv_obj_add_flag(img_obj_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    void UnloadAll(bool clear_obj_ptr = true) {
+        if (img_obj_ != nullptr) {
+            lv_image_set_src(img_obj_, nullptr);
+        }
+        for (size_t i = 0; i < kCapacity; ++i) {
+            lv_image_cache_drop(&entries_[i].dsc);
+            if (entries_[i].buf != nullptr) {
+                heap_caps_free(entries_[i].buf);
+                entries_[i].buf = nullptr;
+            }
+            std::memset(&entries_[i].dsc, 0, sizeof(entries_[i].dsc));
+            entries_[i].name.clear();
+            entries_[i].last_use = 0;
+        }
+        active_idx_ = -1;
+        if (clear_obj_ptr) {
+            img_obj_ = nullptr;
         }
     }
 };

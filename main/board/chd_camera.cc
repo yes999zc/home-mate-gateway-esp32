@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// CHD-ESP32-S3-BOX DVP Camera driver implementation.
+// CHD-ESP32-S3-BOX DVP Camera driver implementation (with on-demand idle standby).
 
 #include "board/chd_camera.h"
 
@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <esp_camera.h>
 #include <esp_log.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include "board/chd_box_config.h"
 #include "protocol/northbound_frames.h"
@@ -27,24 +29,8 @@ framesize_t FramesizeForMaxWidth(uint32_t max_width) {
     }
     return FRAMESIZE_VGA;       // 640x480
 }
-}  // namespace
 
-ChdCamera::~ChdCamera() {
-    Deinit();
-}
-
-bool ChdCamera::Init(bool initial_flip, bool screen_rotated_180) {
-    std::lock_guard<std::mutex> lock(cam_mutex_);
-    if (ready_.load(std::memory_order_acquire)) {
-        return true;
-    }
-
-    cam_flip_.store(initial_flip, std::memory_order_relaxed);
-    screen_rotated_180_ = screen_rotated_180;
-    has_applied_flip_ = false;
-    is_rgb565_ = false;
-    sensor_name_.clear();
-
+camera_config_t BuildBaseConfig(bool rgb565) {
     camera_config_t cfg = {};
     cfg.pin_pwdn = static_cast<int>(chd_pins::kCamPwdn);
     cfg.pin_reset = static_cast<int>(chd_pins::kCamReset);
@@ -66,38 +52,48 @@ bool ChdCamera::Init(bool initial_flip, bool screen_rotated_180) {
     cfg.xclk_freq_hz = chd_pins::kCamXclkFreqHz;
     cfg.ledc_timer = chd_pins::kCamLedcTimer;
     cfg.ledc_channel = chd_pins::kCamLedcChannel;
-    cfg.pixel_format = PIXFORMAT_JPEG;
     cfg.frame_size = FRAMESIZE_VGA;
-    cfg.jpeg_quality = kCameraDefaultQuality;
-    cfg.fb_count = 2;
     cfg.fb_location = CAMERA_FB_IN_PSRAM;
-    cfg.grab_mode = CAMERA_GRAB_LATEST;
-    cfg.jpeg_buffer_size = 96 * 1024;
-
-    esp_err_t err = esp_camera_init(&cfg);
-    if (err == ESP_ERR_NOT_SUPPORTED) {
-        // GC0308 has support_jpeg=false; fall back once to RGB565 and encode via fmt2jpg().
-        ESP_LOGI(kTag, "Sensor lacks native JPEG; retrying PIXFORMAT_RGB565 (GC0308)");
+    if (rgb565) {
         cfg.pixel_format = PIXFORMAT_RGB565;
-        cfg.frame_size = FRAMESIZE_VGA;
         cfg.fb_count = 1;
-        cfg.fb_location = CAMERA_FB_IN_PSRAM;
         cfg.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
         cfg.jpeg_buffer_size = 0;
+    } else {
+        cfg.pixel_format = PIXFORMAT_JPEG;
+        cfg.jpeg_quality = kCameraDefaultQuality;
+        cfg.fb_count = 2;
+        cfg.grab_mode = CAMERA_GRAB_LATEST;
+        cfg.jpeg_buffer_size = 96 * 1024;
+    }
+    return cfg;
+}
+}  // namespace
+
+ChdCamera::~ChdCamera() {
+    Deinit();
+}
+
+bool ChdCamera::PowerUpLocked(bool allow_probe_fallback) {
+    if (active_) {
+        return true;
+    }
+    camera_config_t cfg = BuildBaseConfig(is_rgb565_);
+    esp_err_t err = esp_camera_init(&cfg);
+    if (err == ESP_ERR_NOT_SUPPORTED && allow_probe_fallback && !is_rgb565_) {
+        // GC0308 / GC2145 lack native JPEG; fall back once to RGB565 and encode via fmt2jpg().
+        ESP_LOGI(kTag, "Sensor lacks native JPEG; retrying PIXFORMAT_RGB565 (GC0308/GC2145)");
+        cfg = BuildBaseConfig(true);
         err = esp_camera_init(&cfg);
     }
-
     if (err != ESP_OK) {
-        ESP_LOGW(kTag, "Camera not detected (err=0x%x); continuing in degraded mode",
-                 static_cast<unsigned>(err));
-        ready_.store(false, std::memory_order_release);
+        ESP_LOGW(kTag, "Camera power-up failed (err=0x%x)", static_cast<unsigned>(err));
         return false;
     }
 
     sensor_t* s = esp_camera_sensor_get();
     if (s == nullptr) {
         esp_camera_deinit();
-        ready_.store(false, std::memory_order_release);
         return false;
     }
 
@@ -111,26 +107,64 @@ bool ChdCamera::Init(bool initial_flip, bool screen_rotated_180) {
     }
 
     is_rgb565_ = (s->pixformat == PIXFORMAT_RGB565);
-    camera_sensor_info_t* info = esp_camera_sensor_get_info(&s->id);
-    sensor_name_ = (info != nullptr && info->name != nullptr) ? info->name : "unknown";
-    ready_.store(true, std::memory_order_release);
+    sensor_pid_ = static_cast<uint16_t>(s->id.PID);
+    if (sensor_name_.empty()) {
+        camera_sensor_info_t* info = esp_camera_sensor_get_info(&s->id);
+        sensor_name_ = (info != nullptr && info->name != nullptr) ? info->name : "unknown";
+    }
+    active_ = true;
+    has_applied_flip_ = false;
     ApplyEffectiveFlipLocked();
+    return true;
+}
 
-    ESP_LOGI(kTag, "Camera ready: sensor=%s pid=0x%04x mode=%s flip=%d rot180=%d",
-             sensor_name_.c_str(), static_cast<unsigned>(s->id.PID),
+void ChdCamera::EnterStandbyLocked() {
+    if (!active_) {
+        return;
+    }
+    esp_camera_deinit();
+    active_ = false;
+    has_applied_flip_ = false;
+}
+
+bool ChdCamera::Init(bool initial_flip, bool screen_rotated_180) {
+    std::lock_guard<std::mutex> lock(cam_mutex_);
+    if (ready_.load(std::memory_order_acquire)) {
+        return true;
+    }
+
+    cam_flip_.store(initial_flip, std::memory_order_relaxed);
+    screen_rotated_180_ = screen_rotated_180;
+    has_applied_flip_ = false;
+    is_rgb565_ = false;
+    sensor_pid_ = 0;
+    sensor_name_.clear();
+
+    if (!PowerUpLocked(/*allow_probe_fallback=*/true)) {
+        ESP_LOGW(kTag, "Camera not detected; continuing in degraded mode");
+        ready_.store(false, std::memory_order_release);
+        return false;
+    }
+
+    ready_.store(true, std::memory_order_release);
+    ESP_LOGI(kTag,
+             "Camera ready: sensor=%s pid=0x%04x mode=%s flip=%d rot180=%d (entering idle standby)",
+             sensor_name_.c_str(), static_cast<unsigned>(sensor_pid_),
              is_rgb565_ ? "RGB565->JPEG" : "JPEG", initial_flip ? 1 : 0,
              screen_rotated_180_ ? 1 : 0);
+
+    // Stop 16 MHz XCLK + DVP DMA and release 614 KB PSRAM until an actual capture is requested.
+    EnterStandbyLocked();
     return true;
 }
 
 void ChdCamera::Deinit() {
     std::lock_guard<std::mutex> lock(cam_mutex_);
-    if (!ready_.exchange(false, std::memory_order_acq_rel)) {
-        return;
-    }
-    esp_camera_deinit();
+    EnterStandbyLocked();
+    ready_.store(false, std::memory_order_release);
     sensor_name_.clear();
     is_rgb565_ = false;
+    sensor_pid_ = 0;
     has_applied_flip_ = false;
     ESP_LOGI(kTag, "Camera deinitialized");
 }
@@ -141,7 +175,7 @@ std::string ChdCamera::sensor_name() const {
 }
 
 void ChdCamera::ApplyEffectiveFlipLocked() {
-    if (!ready_.load(std::memory_order_acquire)) {
+    if (!active_) {
         return;
     }
     const bool effective = (cam_flip_.load(std::memory_order_relaxed) != screen_rotated_180_);
@@ -166,7 +200,10 @@ void ChdCamera::ApplyEffectiveFlipLocked() {
 bool ChdCamera::SetFlipped(bool flipped) {
     std::lock_guard<std::mutex> lock(cam_mutex_);
     cam_flip_.store(flipped, std::memory_order_relaxed);
-    ApplyEffectiveFlipLocked();
+    has_applied_flip_ = false;
+    if (active_) {
+        ApplyEffectiveFlipLocked();
+    }
     return ready_.load(std::memory_order_acquire);
 }
 
@@ -176,7 +213,10 @@ void ChdCamera::SetScreenRotated180(bool rotated_180) {
         return;
     }
     screen_rotated_180_ = rotated_180;
-    ApplyEffectiveFlipLocked();
+    has_applied_flip_ = false;
+    if (active_) {
+        ApplyEffectiveFlipLocked();
+    }
 }
 
 bool ChdCamera::CaptureJpeg(uint32_t max_width,
@@ -202,6 +242,21 @@ bool ChdCamera::CaptureJpeg(uint32_t max_width,
         }
         return false;
     }
+
+    if (!PowerUpLocked(/*allow_probe_fallback=*/false)) {
+        if (out_err != nullptr) {
+            *out_err = "camera_wake_failed";
+        }
+        return false;
+    }
+    struct StandbyGuard {
+        ChdCamera* cam;
+        ~StandbyGuard() { cam->EnterStandbyLocked(); }
+    } standby_guard{this};
+
+    // Allow brief sensor AE/AWB ramp after cold wake from standby.
+    vTaskDelay(pdMS_TO_TICKS(60));
+
     sensor_t* s = esp_camera_sensor_get();
     if (s == nullptr) {
         if (out_err != nullptr) {
@@ -227,9 +282,11 @@ bool ChdCamera::CaptureJpeg(uint32_t max_width,
             if (s->set_quality != nullptr && s->status.quality != target_q) {
                 s->set_quality(s, target_q);
             }
-            // Discard stale frame so exposure/geometry reflect current sensor settings.
-            if (camera_fb_t* stale = esp_camera_fb_get(); stale != nullptr) {
-                esp_camera_fb_return(stale);
+            // Discard 2 warmup frames after wake so AE/AWB and geometry reflect current settings.
+            for (int w = 0; w < 2; ++w) {
+                if (camera_fb_t* stale = esp_camera_fb_get(); stale != nullptr) {
+                    esp_camera_fb_return(stale);
+                }
             }
             camera_fb_t* fb = esp_camera_fb_get();
             if (fb == nullptr) {
@@ -273,9 +330,12 @@ bool ChdCamera::CaptureJpeg(uint32_t max_width,
         return true;
     }
 
-    // GC0308 RGB565 path: keep sensor at FRAMESIZE_VGA to preserve RGB DMA descriptor sizing.
-    if (camera_fb_t* stale = esp_camera_fb_get(); stale != nullptr) {
-        esp_camera_fb_return(stale);
+    // GC0308 / GC2145 RGB565 path: keep sensor at FRAMESIZE_VGA to preserve RGB DMA descriptor sizing.
+    // Discard 3 warmup frames after wake from standby so AE/AWB settles cleanly.
+    for (int i = 0; i < 3; ++i) {
+        if (camera_fb_t* stale = esp_camera_fb_get(); stale != nullptr) {
+            esp_camera_fb_return(stale);
+        }
     }
     camera_fb_t* fb = esp_camera_fb_get();
     if (fb == nullptr) {
@@ -287,7 +347,7 @@ bool ChdCamera::CaptureJpeg(uint32_t max_width,
 
     // Invert esp32-camera quality (4..63, lower=better) -> jpge quality (1..100, higher=better).
     const int initial_jpge_q =
-        std::clamp(100 - static_cast<int>(clamped_q) * 2, 20, 90);
+        std::clamp(102 - static_cast<int>(clamped_q), 40, 92);
     const int qualities[3] = {
         initial_jpge_q,
         std::min(initial_jpge_q, 45),

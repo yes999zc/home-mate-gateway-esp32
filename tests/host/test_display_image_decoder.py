@@ -150,12 +150,31 @@ void AssertRgb565Near(uint16_t px, uint8_t er, uint8_t eg, uint8_t eb, int tol) 
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
-    // 1. Exact RGB565 bit packing
+    // 1. Exact RGB565 bit packing & Bayer dither endpoint/grid preservation
     assert(hm::PackRgb565(255, 0, 0) == 0xF800U);
     assert(hm::PackRgb565(0, 255, 0) == 0x07E0U);
     assert(hm::PackRgb565(0, 0, 255) == 0x001FU);
     assert(hm::PackRgb565(255, 255, 255) == 0xFFFFU);
     assert(hm::PackRgb565(0, 0, 0) == 0x0000U);
+    for (uint32_t y = 0; y < 4; ++y) {
+        for (uint32_t x = 0; x < 4; ++x) {
+            assert(hm::PackRgb565Dithered(0, 0, 0, x, y) == 0x0000U);
+            assert(hm::PackRgb565Dithered(255, 255, 255, x, y) == 0xFFFFU);
+            assert(hm::PackRgb565Dithered(128, 64, 32, x, y) == hm::PackRgb565(128, 64, 32));
+        }
+    }
+    // Mid-step gradient value (R=132 = 16*8 + 4) produces both 16 and 17 across the 4x4 Bayer tile
+    {
+        bool saw_lo = false, saw_hi = false;
+        for (uint32_t y = 0; y < 4; ++y) {
+            for (uint32_t x = 0; x < 4; ++x) {
+                const uint16_t r5 = (hm::PackRgb565Dithered(132, 0, 0, x, y) >> 11) & 0x1FU;
+                if (r5 == 16U) saw_lo = true;
+                if (r5 == 17U) saw_hi = true;
+            }
+        }
+        assert(saw_lo && saw_hi);
+    }
 
     // 2. RGBA8888 -> RGB565 alpha compositing on black backdrop (including odd width)
     {

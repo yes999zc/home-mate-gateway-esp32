@@ -391,6 +391,23 @@ int main() {
         assert(tok_ranked[1].host_ip == "192.0.2.12");
         assert(tok_ranked[2].host_ip == "192.0.2.14");
         assert(tok_ranked[3].host_ip == "192.0.2.10");
+
+        // Session unauthorized-host demotion: when stale NVS token fails on 192.0.2.11,
+        // subsequent reconnect immediately prefers exempt 192.0.2.12 and demotes 192.0.2.11 last.
+        const auto excl_ranked = hm::RankCoreCandidatesWithExclusions(
+            {closed, auth_only, open_exempt, auth_only_2}, true, {"192.0.2.11"});
+        assert(excl_ranked.size() == 4);
+        assert(excl_ranked[0].host_ip == "192.0.2.12");
+        assert(excl_ranked[1].host_ip == "192.0.2.14");
+        assert(excl_ranked[2].host_ip == "192.0.2.10");
+        assert(excl_ranked[3].host_ip == "192.0.2.11");
+
+        // Stale NVS token retry policy: retry once without token ONLY when Core is
+        // lan_gateway_exempt (or !auth_required) and rejected our provisioned token.
+        assert(hm::ShouldRetryWithoutAuthToken(open_exempt, true, true));
+        assert(!hm::ShouldRetryWithoutAuthToken(auth_only, true, true));
+        assert(!hm::ShouldRetryWithoutAuthToken(open_exempt, false, true));
+        assert(!hm::ShouldRetryWithoutAuthToken(open_exempt, true, false));
     }
 
     // 10. CameraCapture parsing & CameraFrame encoding

@@ -591,7 +591,8 @@ private:
     void HandleCoreFrame(const hm::CoreFrame& f) {
         auto* disp = board_->GetDisplay();
         switch (f.type) {
-            case hm::CoreFrameType::kPlayBegin:
+            case hm::CoreFrameType::kPlayBegin: {
+                const hm::AudioChannel ch = hm::ParseAudioChannel(f.channel);
                 if (!hm::IsSupportedPlaybackAudioFormat(f.audio.format, true)) {
                     ESP_LOGW(kTag, "Rejecting PlayBegin %s: unsupported format '%s'",
                              f.task_id.c_str(), f.audio.format.c_str());
@@ -613,8 +614,9 @@ private:
                     UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kTts, "TTS",
                                              "%s", f.text.c_str());
                 }
-                audio_->BeginStreamPlay(f.task_id, f.audio.sample_rate, f.audio.channels);
+                audio_->BeginStreamPlay(f.task_id, f.audio.sample_rate, f.audio.channels, ch);
                 break;
+            }
 
             case hm::CoreFrameType::kPlayChunk:
                 audio_->PushStreamChunk(f.task_id, f.seq, f.audio_b64);
@@ -625,6 +627,7 @@ private:
                 break;
 
             case hm::CoreFrameType::kPlay: {
+                const hm::AudioChannel ch = hm::ParseAudioChannel(f.channel);
                 if (!hm::IsSupportedPlaybackAudioFormat(f.audio.format, false)) {
                     ESP_LOGW(kTag, "Rejecting Play %s: unsupported format '%s'",
                              f.task_id.c_str(), f.audio.format.c_str());
@@ -635,7 +638,7 @@ private:
                 }
                 std::string play_err;
                 if (!audio_->PlayWholeAudio(f.task_id, f.audio.format, f.audio.sample_rate,
-                                            f.audio.channels, f.audio_b64, &play_err)) {
+                                            f.audio.channels, f.audio_b64, &play_err, ch)) {
                     client_.SendLine(hm::EncodePlayReceiptFrame(
                         f.task_id, "failed", NowEpochMs(),
                         play_err.empty() ? "invalid_audio_payload" : play_err));
@@ -765,6 +768,7 @@ private:
     }
 
     void RunNorthboundLoop() {
+        std::vector<std::string> unauthorized_hosts;
         while (true) {
             if (!wifi_.IsConnected()) {
                 vTaskDelay(pdMS_TO_TICKS(500));
@@ -781,6 +785,10 @@ private:
                 if (hm::DiscoverCoresOnLan(CONFIG_HM_DISCOVERY_UDP_PORT, 2000,
                                            !settings_.auth_token.empty(), &targets) &&
                     !targets.empty()) {
+                    if (!unauthorized_hosts.empty()) {
+                        targets = hm::RankCoreCandidatesWithExclusions(
+                            std::move(targets), !settings_.auth_token.empty(), unauthorized_hosts);
+                    }
                     core_discovered_.store(true);
                     UpdateLinkVisual();
                     UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kNet, "DISC",
@@ -802,6 +810,7 @@ private:
                     break;
                 }
                 bool rejected = false;
+                bool rejected_unauth = false;
                 hm::NorthboundClient::Callbacks cbs;
                 cbs.on_connected = [this](uint64_t /*gen*/) {
                     core_discovered_.store(true);
@@ -818,10 +827,11 @@ private:
                     UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
                                              "断开: %s", reason.c_str());
                 };
-                cbs.on_rejected = [this, &rejected](const std::string& reason) {
+                cbs.on_rejected = [this, &rejected, &rejected_unauth](const std::string& reason) {
                     rejected = true;
                     UpdateLinkVisual();
                     if (reason == "unauthorized") {
+                        rejected_unauth = true;
                         UiLog::GetInstance().Add(UiLogLevel::kWarn, UiLogSource::kNet, "CORE",
                                                  "未授权，尝试下一 Core 或配置令牌");
                     } else {
@@ -839,15 +849,40 @@ private:
                 const std::optional<uint32_t> aec_tail =
                     board_->SupportsFullDuplex() ? std::optional<uint32_t>(120) : std::nullopt;
                 client_.Configure(BuildDescriptor(), aec_tail, settings_.auth_token,
-                                  std::move(cbs), kEsp32ProfileVersion);
-                const bool ok = client_.ConnectAndRun(target.host_ip, target.gateway_port);
+                                  cbs, kEsp32ProfileVersion);
+                bool ok = client_.ConnectAndRun(target.host_ip, target.gateway_port);
+                if (!ok && wifi_.IsConnected() &&
+                    hm::ShouldRetryWithoutAuthToken(target, !settings_.auth_token.empty(),
+                                                    rejected_unauth)) {
+                    // hm-core only grants lan_gateway_exempt when Hello omits auth_token.
+                    rejected = false;
+                    rejected_unauth = false;
+                    UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kNet, "CORE",
+                                             "尝试局域网免密重试 %s", target.host_ip.c_str());
+                    client_.Configure(BuildDescriptor(), aec_tail, "", std::move(cbs),
+                                      kEsp32ProfileVersion);
+                    ok = client_.ConnectAndRun(target.host_ip, target.gateway_port);
+                }
                 if (ok) {
                     any_connected = true;
                     break;
                 }
+                if (rejected_unauth &&
+                    std::find(unauthorized_hosts.begin(), unauthorized_hosts.end(),
+                              target.host_ip) == unauthorized_hosts.end()) {
+                    if (unauthorized_hosts.size() >= 8) {
+                        unauthorized_hosts.erase(unauthorized_hosts.begin());
+                    }
+                    unauthorized_hosts.push_back(target.host_ip);
+                }
                 if (rejected) {
                     any_rejected = true;
                 }
+            }
+
+            if (!any_connected && !unauthorized_hosts.empty()) {
+                // If every candidate failed in this round, allow retrying unauthorized hosts next cycle.
+                unauthorized_hosts.clear();
             }
 
             vTaskDelay(pdMS_TO_TICKS((!any_connected && any_rejected) ? 6000 : 2000));

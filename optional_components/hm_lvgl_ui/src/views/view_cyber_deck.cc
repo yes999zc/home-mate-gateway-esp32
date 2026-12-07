@@ -41,10 +41,10 @@ public:
         lv_obj_remove_flag(bg_, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(bg_, LV_OBJ_FLAG_CLICKABLE);
 
-        // Left: 8-band audio spectrum panel (186x282)
+        // Left: 8-band audio spectrum panel (186x276)
         spec_panel_ = lv_obj_create(bg_);
-        lv_obj_set_pos(spec_panel_, 12, 14);
-        lv_obj_set_size(spec_panel_, 186, 282);
+        lv_obj_set_pos(spec_panel_, 12, 12);
+        lv_obj_set_size(spec_panel_, 186, 276);
         lv_obj_set_style_radius(spec_panel_, 14, 0);
         lv_obj_set_style_bg_color(spec_panel_, lv_color_hex(kPanelBg), 0);
         lv_obj_set_style_bg_opa(spec_panel_, LV_OPA_COVER, 0);
@@ -88,7 +88,7 @@ public:
         auto make_tile = [this](int x, int y, uint32_t accent, lv_event_cb_t cb) -> lv_obj_t* {
             lv_obj_t* tile = lv_obj_create(bg_);
             lv_obj_set_pos(tile, x, y);
-            lv_obj_set_size(tile, 124, 134);
+            lv_obj_set_size(tile, 124, 130);
             lv_obj_set_style_radius(tile, 14, 0);
             lv_obj_set_style_bg_color(tile, lv_color_hex(kPanelBg), 0);
             lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
@@ -147,7 +147,7 @@ public:
         lv_label_set_text(mute_sub_, "监听中");
 
         // Tile 3: Backlight Brightness Cycle ("背光亮度")
-        tile_bl_ = make_tile(210, 162, kAmber, BrightnessTapCb);
+        tile_bl_ = make_tile(210, 156, kAmber, BrightnessTapCb);
         bl_icon_ = lv_label_create(tile_bl_);
         lv_obj_set_pos(bl_icon_, 14, 16);
         lv_obj_set_style_text_font(bl_icon_, &lv_font_montserrat_28, 0);
@@ -168,7 +168,7 @@ public:
         lv_label_set_text(bl_sub_, "60%");
 
         // Tile 4: Volume Step ("音量调节" with - / + sub-buttons)
-        tile_vol_ = make_tile(344, 162, kViolet, nullptr);
+        tile_vol_ = make_tile(344, 156, kViolet, nullptr);
         vol_icon_ = lv_label_create(tile_vol_);
         lv_obj_set_pos(vol_icon_, 14, 12);
         lv_obj_set_style_text_font(vol_icon_, &lv_font_montserrat_20, 0);

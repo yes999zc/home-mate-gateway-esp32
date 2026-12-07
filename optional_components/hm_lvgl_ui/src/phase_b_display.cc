@@ -287,17 +287,19 @@ void PhaseBDisplay::BuildUiLocked() {
     lv_obj_remove_flag(view_host_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(view_host_, LV_OBJ_FLAG_CLICKABLE);
 
-    // Bottom 5-dot navigation indicator bar
+    // Bottom 5-dot navigation indicator bar (clickable: tap any dot to jump directly to that screen)
     dots_bar_ = lv_obj_create(screen);
-    lv_obj_set_size(dots_bar_, 116, 14);
-    lv_obj_align(dots_bar_, LV_ALIGN_BOTTOM_MID, 0, -4);
-    lv_obj_set_style_radius(dots_bar_, 7, 0);
+    lv_obj_set_size(dots_bar_, 190, 24);
+    lv_obj_align(dots_bar_, LV_ALIGN_BOTTOM_MID, 0, -2);
+    lv_obj_set_ext_click_area(dots_bar_, 6);
+    lv_obj_set_style_radius(dots_bar_, 12, 0);
     lv_obj_set_style_bg_color(dots_bar_, lv_color_hex(0x0F172A), 0);
-    lv_obj_set_style_bg_opa(dots_bar_, LV_OPA_50, 0);
+    lv_obj_set_style_bg_opa(dots_bar_, LV_OPA_60, 0);
     lv_obj_set_style_border_width(dots_bar_, 0, 0);
     lv_obj_set_style_pad_all(dots_bar_, 0, 0);
     lv_obj_remove_flag(dots_bar_, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(dots_bar_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(dots_bar_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(dots_bar_, DotsBarClickCb, LV_EVENT_CLICKED, this);
 
     for (uint8_t i = 0; i < kFiveScreenCount; ++i) {
         dots_[i] = lv_obj_create(dots_bar_);
@@ -460,15 +462,16 @@ void PhaseBDisplay::UpdateDotsLocked() {
     const uint32_t active_color = light_paper ? 0x202B2D : 0x38BDF8;
     const uint32_t idle_color = light_paper ? 0x8A8F8D : 0x94A3B8;
 
-    int32_t x = 10;
+    constexpr int32_t kSlotW = 190 / kFiveScreenCount;  // 38 px per dot slot
     for (uint8_t i = 0; i < kFiveScreenCount; ++i) {
         const bool is_active = (i == active_idx);
         const int32_t w = is_active ? 22 : 8;
-        lv_obj_set_size(dots_[i], w, 6);
-        lv_obj_set_pos(dots_[i], x, 4);
+        const int32_t h = 8;
+        const int32_t x = static_cast<int32_t>(i) * kSlotW + (kSlotW - w) / 2;
+        lv_obj_set_size(dots_[i], w, h);
+        lv_obj_set_pos(dots_[i], x, (24 - h) / 2);
         lv_obj_set_style_bg_color(dots_[i], lv_color_hex(is_active ? active_color : idle_color), 0);
-        lv_obj_set_style_bg_opa(dots_[i], is_active ? LV_OPA_COVER : LV_OPA_50, 0);
-        x += w + 10;
+        lv_obj_set_style_bg_opa(dots_[i], is_active ? LV_OPA_COVER : LV_OPA_60, 0);
     }
 }
 
@@ -932,6 +935,9 @@ void PhaseBDisplay::IndevEventCb(lv_event_t* e) {
         lv_indev_get_point(indev, &self->swipe_start_);
         self->swipe_tracking_ = true;
         self->was_swipe_ = false;
+    } else if (code == LV_EVENT_PRESS_LOST) {
+        self->swipe_tracking_ = false;
+        self->was_swipe_ = false;
     } else if (code == LV_EVENT_RELEASED) {
         if (self->swipe_tracking_) {
             self->swipe_tracking_ = false;
@@ -944,6 +950,10 @@ void PhaseBDisplay::IndevEventCb(lv_event_t* e) {
                 self->was_swipe_ = true;
                 self->SwitchToPageLocked(self->nav_.page(), true);
                 lv_indev_stop_processing(indev);
+                // SwitchToPageLocked deletes active view children and lv_indev_stop_processing
+                // suppresses the subsequent LV_EVENT_CLICKED, so clear was_swipe_ immediately
+                // to avoid leaving a stale flag if another widget (e.g. dots_bar_) is clicked.
+                self->was_swipe_ = false;
             }
         }
     } else if (code == LV_EVENT_CLICKED || code == LV_EVENT_SHORT_CLICKED) {
@@ -954,6 +964,27 @@ void PhaseBDisplay::IndevEventCb(lv_event_t* e) {
             }
         }
     }
+}
+
+void PhaseBDisplay::DotsBarClickCb(lv_event_t* e) {
+    auto* self = static_cast<PhaseBDisplay*>(lv_event_get_user_data(e));
+    if (self == nullptr || self->dots_bar_ == nullptr || self->media_active_ ||
+        self->was_swipe_ || hm::IsInTouchBootGuard()) {
+        return;
+    }
+    lv_indev_t* indev = lv_indev_active();
+    if (indev == nullptr) return;
+    lv_point_t pt{0, 0};
+    lv_indev_get_point(indev, &pt);
+    lv_area_t area{};
+    lv_obj_get_coords(self->dots_bar_, &area);
+    const int32_t width = std::max<int32_t>(1, area.x2 - area.x1 + 1);
+    const int32_t local_x = std::clamp<int32_t>(pt.x - area.x1, 0, width - 1);
+    const int32_t idx = std::clamp<int32_t>(
+        (local_x * static_cast<int32_t>(kFiveScreenCount)) / width, 0,
+        static_cast<int32_t>(kFiveScreenCount) - 1);
+    self->NotifyTouchActivity();
+    self->SwitchToPageLocked(static_cast<FiveScreenPage>(idx), true);
 }
 
 void PhaseBDisplay::MediaTapCb(lv_event_t* e) {

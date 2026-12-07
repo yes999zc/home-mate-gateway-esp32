@@ -157,7 +157,7 @@ public:
         // 4. Top-left frosted glass capsule (Time / Online / Battery+Charging / Voice State)
         capsule_ = lv_obj_create(root_);
         lv_obj_set_pos(capsule_, 12, 12);
-        lv_obj_set_size(capsule_, 236, 70);
+        lv_obj_set_size(capsule_, 240, 70);
         lv_obj_set_style_radius(capsule_, 16, 0);
         lv_obj_set_style_bg_color(capsule_, lv_color_hex(0x1E293B), 0);
         lv_obj_set_style_bg_opa(capsule_, LV_OPA_70, 0);
@@ -169,29 +169,32 @@ public:
         lv_obj_remove_flag(capsule_, LV_OBJ_FLAG_CLICKABLE);
 
         time_label_ = lv_label_create(capsule_);
-        lv_obj_set_pos(time_label_, 12, 6);
+        lv_obj_set_pos(time_label_, 10, 6);
         lv_obj_set_style_text_font(time_label_, &lv_font_montserrat_28, 0);
         lv_obj_set_style_text_color(time_label_, lv_color_hex(0xFFFBEB), 0);
         lv_label_set_text(time_label_, "--:--");
 
         link_dot_ = lv_obj_create(capsule_);
-        lv_obj_set_pos(link_dot_, 112, 16);
-        lv_obj_set_size(link_dot_, 9, 9);
+        lv_obj_set_pos(link_dot_, 104, 16);
+        lv_obj_set_size(link_dot_, 8, 8);
         lv_obj_set_style_radius(link_dot_, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_border_width(link_dot_, 0, 0);
         lv_obj_remove_flag(link_dot_, LV_OBJ_FLAG_CLICKABLE);
 
         link_label_ = lv_label_create(capsule_);
-        lv_obj_set_pos(link_label_, 126, 10);
+        lv_obj_set_pos(link_label_, 116, 10);
+        lv_obj_set_width(link_label_, 58);
+        lv_label_set_long_mode(link_label_, LV_LABEL_LONG_CLIP);
         lv_obj_set_style_text_font(link_label_, font, 0);
         lv_obj_set_style_text_color(link_label_, lv_color_hex(0xE2E8F0), 0);
         lv_label_set_text(link_label_, "离线");
 
         bat_label_ = lv_label_create(capsule_);
-        lv_obj_set_pos(bat_label_, 174, 10);
-        lv_obj_set_width(bat_label_, 54);
+        lv_obj_set_pos(bat_label_, 174, 13);
+        lv_obj_set_width(bat_label_, 58);
+        lv_label_set_long_mode(bat_label_, LV_LABEL_LONG_CLIP);
         lv_obj_set_style_text_align(bat_label_, LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_set_style_text_font(bat_label_, font, 0);
+        lv_obj_set_style_text_font(bat_label_, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(bat_label_, lv_color_hex(0xA7F3D0), 0);
         lv_label_set_text(bat_label_, "");
 
@@ -204,8 +207,8 @@ public:
 
         // 5. Bottom-left Galgame frosted typewriter dialogue box
         dialog_box_ = lv_obj_create(root_);
-        lv_obj_set_pos(dialog_box_, 12, 206);
-        lv_obj_set_size(dialog_box_, 244, 92);
+        lv_obj_set_pos(dialog_box_, 12, 204);
+        lv_obj_set_size(dialog_box_, 244, 84);
         lv_obj_set_style_radius(dialog_box_, 14, 0);
         lv_obj_set_style_bg_color(dialog_box_, lv_color_hex(0x1E293B), 0);
         lv_obj_set_style_bg_opa(dialog_box_, LV_OPA_70, 0);
@@ -219,7 +222,7 @@ public:
         lv_obj_add_event_cb(dialog_box_, DialogTapCb, LV_EVENT_CLICKED, this);
 
         dialog_label_ = lv_label_create(dialog_box_);
-        lv_obj_set_size(dialog_label_, 226, 74);
+        lv_obj_set_size(dialog_label_, 226, 68);
         lv_label_set_long_mode(dialog_label_, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_font(dialog_label_, font, 0);
         lv_obj_set_style_text_color(dialog_label_, lv_color_hex(0xFFFBEB), 0);
@@ -231,7 +234,7 @@ public:
     }
 
     void OnHide() override {
-        diff_sprite_.Unload(true);
+        diff_cache_.UnloadAll(true);
         pose_sprite_.Unload(true);
         bg_asset_.Unload(true);
         root_ = nullptr;
@@ -268,7 +271,6 @@ public:
 
     void OnFontChanged(const lv_font_t* font) override {
         if (link_label_) lv_obj_set_style_text_font(link_label_, font, 0);
-        if (bat_label_) lv_obj_set_style_text_font(bat_label_, font, 0);
         if (state_pill_) lv_obj_set_style_text_font(state_pill_, font, 0);
         if (dialog_label_) lv_obj_set_style_text_font(dialog_label_, font, 0);
     }
@@ -285,9 +287,9 @@ private:
         pose_sprite_.LoadPng(host_, PoseFilenameS1(pose), pose_img_);
         const char* diff_file = DiffFilenameS1(diff);
         if (diff_file != nullptr) {
-            diff_sprite_.LoadPng(host_, diff_file, diff_img_);
+            diff_cache_.ShowPng(host_, diff_file, diff_img_);
         } else {
-            diff_sprite_.HideAndUnload(false);
+            diff_cache_.HideOnly();
         }
 
         // Gentle sinusoidal breathing float (~0.4 Hz) + subtle halo shimmer
@@ -337,10 +339,8 @@ private:
         }
 
         const XiaoRuiVoiceState vs = host_->Persona().effective_voice_state();
-        char st_buf[64];
-        std::snprintf(st_buf, sizeof(st_buf), "小瑞娘 · %s%s",
-                      StateLabelZh(vs),
-                      snap.camera_ready ? " · 视觉已就绪" : "");
+        char st_buf[48];
+        std::snprintf(st_buf, sizeof(st_buf), "小瑞娘 · %s", StateLabelZh(vs));
         lv_label_set_text(state_pill_, st_buf);
     }
 
@@ -397,7 +397,7 @@ private:
 
     ManagedRgb565Background bg_asset_;
     ManagedRgb565A8Sprite pose_sprite_;
-    ManagedRgb565A8Sprite diff_sprite_;
+    ManagedRgb565A8SpriteCache<4> diff_cache_;
     float phase_ = 0.0f;
 };
 

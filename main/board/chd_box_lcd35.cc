@@ -416,10 +416,18 @@ private:
         int16_t ax = 0, ay = 0, az = 0;
         bool have_sample = false;
         if (imu_ok) {
-            for (int i = 0; i < 5; ++i) {
+            // On cold boot ICM42607 takes ~25-45 ms before first 50 Hz accel conversion
+            // populates non-zero registers; wait for a genuine gravity reading (>= 200 mg)
+            // instead of breaking early on (0, 0, 0) and falling back to stale NVS rot_180.
+            for (int i = 0; i < 10; ++i) {
                 if (imu_.ReadAccelMg(&ax, &ay, &az)) {
-                    have_sample = true;
-                    break;
+                    const int32_t l1_mg = std::abs(static_cast<int32_t>(ax)) +
+                                          std::abs(static_cast<int32_t>(ay)) +
+                                          std::abs(static_cast<int32_t>(az));
+                    if (l1_mg >= 200) {
+                        have_sample = true;
+                        break;
+                    }
                 }
                 vTaskDelay(pdMS_TO_TICKS(15));
             }

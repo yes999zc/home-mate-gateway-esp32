@@ -15,10 +15,6 @@ namespace hm {
 
 namespace {
 constexpr const char* kTag = "HM_AUDIO";
-// Bound playback queue by total queued sample duration (5 s @ 24 kHz = 120,000 samples,
-// ~240 KiB in PSRAM) rather than a fixed chunk count so short 20 ms chunks and large
-// 250 ms chunks receive consistent jitter buffering and bounded memory.
-constexpr size_t kMaxPlayQueueSamples = 24000 * 5;
 
 float MeanSquareToDbfs(double ms) {
     if (ms <= 1e-12) {
@@ -141,18 +137,15 @@ void AudioPipeline::SetMicStreaming(bool active) {
 }
 
 void AudioPipeline::BeginStreamPlay(const std::string& task_id, uint32_t sample_rate,
-                                    uint16_t channels) {
+                                    uint16_t channels, AudioChannel channel) {
     {
         std::lock_guard<std::mutex> lock(play_mutex_);
-        play_generation_.fetch_add(1, std::memory_order_acq_rel);
-        play_queue_.clear();
-        queued_play_samples_ = 0;
-        active_task_id_ = task_id;
-        expected_chunk_seq_ = 0;
-        active_played_samples_ = 0;
-        resampler_.Reset(sample_rate, channels);
+        arbiter_.BeginStream(channel, task_id, sample_rate, channels);
     }
     playing_live_.store(true, std::memory_order_release);
+    if (play_sem_ != nullptr) {
+        xSemaphoreGive(play_sem_);
+    }
     if (callbacks_.on_play_receipt) {
         callbacks_.on_play_receipt(task_id, "device_confirmed");
     }
@@ -170,26 +163,23 @@ void AudioPipeline::EnqueueDecodedPcm(const std::string& task_id, const uint8_t*
     const int16_t* samples = reinterpret_cast<const int16_t*>(raw_bytes);
     const size_t sample_count = pcm_bytes / sizeof(int16_t);
 
-    PlayPcmBlock block;
-    block.task_id = task_id;
+    size_t dropped_blocks = 0;
+    size_t queued_samples = 0;
+    size_t added_samples = 0;
+    bool accepted = false;
     {
         std::lock_guard<std::mutex> lock(play_mutex_);
-        if (active_task_id_ != task_id) {
-            return;
-        }
-        block.generation = play_generation_.load(std::memory_order_acquire);
-        resampler_.Process(samples, sample_count, &block.pcm_24k);
-        const size_t add_samples = block.pcm_24k.size();
-        while (!play_queue_.empty() && !play_queue_.front().is_end &&
-               queued_play_samples_ + add_samples > kMaxPlayQueueSamples) {
-            const size_t front_n = play_queue_.front().pcm_24k.size();
-            queued_play_samples_ = (front_n <= queued_play_samples_)
-                                       ? (queued_play_samples_ - front_n)
-                                       : 0;
-            play_queue_.pop_front();
-        }
-        queued_play_samples_ += add_samples;
-        play_queue_.push_back(std::move(block));
+        accepted = arbiter_.EnqueueDecodedPcm(task_id, samples, sample_count,
+                                              &dropped_blocks, &queued_samples, &added_samples);
+    }
+    if (!accepted) {
+        return;
+    }
+    if (dropped_blocks > 0) {
+        ESP_LOGW(kTag, "PlayQueue overflow (%u blocks dropped, queued=%u, add=%u)",
+                 static_cast<unsigned>(dropped_blocks),
+                 static_cast<unsigned>(queued_samples),
+                 static_cast<unsigned>(added_samples));
     }
     playback_chunks_.fetch_add(1, std::memory_order_relaxed);
     if (play_sem_ != nullptr) {
@@ -199,17 +189,18 @@ void AudioPipeline::EnqueueDecodedPcm(const std::string& task_id, const uint8_t*
 
 void AudioPipeline::PushStreamChunk(const std::string& task_id, uint64_t seq,
                                     const std::string& audio_b64) {
+    bool seq_gap = false;
+    uint64_t expected_seq = 0;
     {
         std::lock_guard<std::mutex> lock(play_mutex_);
-        if (active_task_id_ != task_id) {
+        if (!arbiter_.AcceptChunkSeq(task_id, seq, &seq_gap, &expected_seq)) {
             return;
         }
-        if (seq != expected_chunk_seq_) {
-            ESP_LOGW(kTag, "PlayChunk seq gap for %s: expected %llu got %llu",
-                     task_id.c_str(), static_cast<unsigned long long>(expected_chunk_seq_),
-                     static_cast<unsigned long long>(seq));
-        }
-        expected_chunk_seq_ = seq + 1;
+    }
+    if (seq_gap) {
+        ESP_LOGW(kTag, "PlayChunk seq gap for %s: expected %llu got %llu",
+                 task_id.c_str(), static_cast<unsigned long long>(expected_seq),
+                 static_cast<unsigned long long>(seq));
     }
     std::vector<uint8_t> decoded;
     if (!Base64Decode(audio_b64, &decoded)) {
@@ -220,25 +211,20 @@ void AudioPipeline::PushStreamChunk(const std::string& task_id, uint64_t seq,
 }
 
 void AudioPipeline::EndStreamPlay(const std::string& task_id) {
-    PlayPcmBlock end_block;
-    end_block.task_id = task_id;
-    end_block.is_end = true;
+    bool accepted = false;
     {
         std::lock_guard<std::mutex> lock(play_mutex_);
-        if (active_task_id_ != task_id) {
-            return;
-        }
-        end_block.generation = play_generation_.load(std::memory_order_acquire);
-        play_queue_.push_back(std::move(end_block));
+        accepted = arbiter_.EndStream(task_id);
     }
-    if (play_sem_ != nullptr) {
+    if (accepted && play_sem_ != nullptr) {
         xSemaphoreGive(play_sem_);
     }
 }
 
 bool AudioPipeline::PlayWholeAudio(const std::string& task_id, const std::string& format,
                                    uint32_t sample_rate, uint16_t channels,
-                                   const std::string& audio_b64, std::string* error_detail) {
+                                   const std::string& audio_b64, std::string* error_detail,
+                                   AudioChannel channel) {
     // Validate base64 and RIFF/WAVE PCM16 BEFORE clobbering active playback or sending device_confirmed.
     std::vector<uint8_t> decoded;
     if (!Base64Decode(audio_b64, &decoded) || decoded.empty()) {
@@ -269,7 +255,7 @@ bool AudioPipeline::PlayWholeAudio(const std::string& task_id, const std::string
 
     const uint32_t eff_rate = parsed.is_wav ? parsed.sample_rate : sample_rate;
     const uint16_t eff_ch = parsed.is_wav ? parsed.channels : channels;
-    BeginStreamPlay(task_id, eff_rate, eff_ch);
+    BeginStreamPlay(task_id, eff_rate, eff_ch, channel);
     if (parsed.data_bytes > 0) {
         EnqueueDecodedPcm(task_id, decoded.data() + parsed.data_offset, parsed.data_bytes);
     }
@@ -278,40 +264,35 @@ bool AudioPipeline::PlayWholeAudio(const std::string& task_id, const std::string
 }
 
 void AudioPipeline::StopPlay(const std::string& task_id, bool flush) {
-    uint64_t played_ms = 0;
-    bool matched = false;
+    DualChannelPlaybackArbiter::StopOutcome outcome;
+    bool still_playing = false;
     {
         std::lock_guard<std::mutex> lock(play_mutex_);
-        if (task_id.empty() || active_task_id_ == task_id) {
-            matched = true;
-            play_generation_.fetch_add(1, std::memory_order_acq_rel);
-            played_ms = (active_played_samples_ * 1000ULL) / 24000ULL;
-            play_queue_.clear();
-            queued_play_samples_ = 0;
-            active_task_id_.clear();
-            active_played_samples_ = 0;
-        }
+        outcome = arbiter_.Stop(task_id);
+        still_playing = arbiter_.HasActivePlayback();
     }
-    if (matched) {
-        playing_live_.store(false, std::memory_order_release);
-        EmitZeroSpectrum(true);
-        if (flush && codec_ != nullptr) {
+    if (outcome.matched) {
+        playing_live_.store(still_playing, std::memory_order_release);
+        if (!still_playing) {
+            EmitZeroSpectrum(true);
+        }
+        if (flush && outcome.should_flush_dac && codec_ != nullptr) {
             codec_->FlushOutput();
+        }
+        if (still_playing && play_sem_ != nullptr) {
+            // Wake playback task immediately if stopping voice resumed paused media.
+            xSemaphoreGive(play_sem_);
         }
     }
     if (!task_id.empty() && callbacks_.on_stop_receipt) {
-        callbacks_.on_stop_receipt(task_id, played_ms);
+        callbacks_.on_stop_receipt(task_id, outcome.played_ms);
     }
 }
 
 void AudioPipeline::ResetOnDisconnect() {
     {
         std::lock_guard<std::mutex> lock(play_mutex_);
-        play_generation_.fetch_add(1, std::memory_order_acq_rel);
-        play_queue_.clear();
-        queued_play_samples_ = 0;
-        active_task_id_.clear();
-        active_played_samples_ = 0;
+        arbiter_.ResetAll();
     }
     playing_live_.store(false, std::memory_order_release);
     mic_streaming_.store(false, std::memory_order_release);
@@ -541,22 +522,15 @@ void AudioPipeline::RunFetchLoop() {
 }
 
 void AudioPipeline::RunPlaybackLoop() {
-    static constexpr size_t kWriteSliceSamples = 480;  // 20 ms @ 24 kHz for <= 20 ms StopPlay
+    static constexpr size_t kWriteSliceSamples = 480;  // 20 ms @ 24 kHz for <= 20 ms StopPlay/preempt
     while (running_.load(std::memory_order_acquire)) {
-        // Drain every queued block before sleeping so EndStreamPlay can never be stranded.
+        // Drain every runnable block before sleeping so EndStreamPlay or resumed media
+        // can never be stranded.
         PlayPcmBlock block;
         bool has_block = false;
         {
             std::lock_guard<std::mutex> lock(play_mutex_);
-            if (!play_queue_.empty()) {
-                block = std::move(play_queue_.front());
-                const size_t popped_n = block.pcm_24k.size();
-                queued_play_samples_ = (popped_n <= queued_play_samples_)
-                                           ? (queued_play_samples_ - popped_n)
-                                           : 0;
-                play_queue_.pop_front();
-                has_block = true;
-            }
+            has_block = arbiter_.PopNextBlock(&block);
         }
         if (!has_block) {
             if (play_sem_ != nullptr) {
@@ -567,26 +541,20 @@ void AudioPipeline::RunPlaybackLoop() {
             continue;
         }
 
-        if (block.generation != play_generation_.load(std::memory_order_acquire)) {
-            continue;
-        }
-
         if (block.is_end) {
             uint64_t played_ms = 0;
             bool should_notify = false;
+            bool still_playing = false;
             {
                 std::lock_guard<std::mutex> lock(play_mutex_);
-                if (active_task_id_ == block.task_id &&
-                    block.generation == play_generation_.load(std::memory_order_acquire)) {
-                    played_ms = (active_played_samples_ * 1000ULL) / 24000ULL;
-                    active_task_id_.clear();
-                    active_played_samples_ = 0;
-                    should_notify = true;
-                }
+                should_notify = arbiter_.CompleteEndBlock(block, &played_ms);
+                still_playing = arbiter_.HasActivePlayback();
             }
             if (should_notify) {
-                playing_live_.store(false, std::memory_order_release);
-                EmitZeroSpectrum(true);
+                playing_live_.store(still_playing, std::memory_order_release);
+                if (!still_playing) {
+                    EmitZeroSpectrum(true);
+                }
                 if (callbacks_.on_play_finished) {
                     callbacks_.on_play_finished(block.task_id, played_ms);
                 }
@@ -597,22 +565,34 @@ void AudioPipeline::RunPlaybackLoop() {
         if (!block.pcm_24k.empty() && codec_ != nullptr) {
             size_t offset = 0;
             while (offset < block.pcm_24k.size() &&
-                   running_.load(std::memory_order_acquire) &&
-                   block.generation == play_generation_.load(std::memory_order_acquire)) {
+                   running_.load(std::memory_order_acquire)) {
+                bool runnable = false;
+                {
+                    std::lock_guard<std::mutex> lock(play_mutex_);
+                    runnable = arbiter_.IsBlockRunnable(block.channel, block.generation);
+                    if (!runnable && block.channel == AudioChannel::kMedia &&
+                        arbiter_.HasVoiceActive()) {
+                        arbiter_.RequeueMediaRemainder(block, offset);
+                    }
+                }
+                if (!runnable) {
+                    break;
+                }
+
                 const size_t n = std::min(kWriteSliceSamples, block.pcm_24k.size() - offset);
                 MaybeEmitSpectrum(block.pcm_24k.data() + offset, n, 24000, true);
                 const int written =
                     codec_->Write(block.pcm_24k.data() + offset, static_cast<int>(n));
                 if (written <= 0) {
+                    ESP_LOGW(kTag, "codec_->Write returned %d (ch=%s task=%s)",
+                             written, AudioChannelName(block.channel), block.task_id.c_str());
                     break;
                 }
                 offset += static_cast<size_t>(written);
                 {
                     std::lock_guard<std::mutex> lock(play_mutex_);
-                    if (active_task_id_ == block.task_id &&
-                        block.generation == play_generation_.load(std::memory_order_acquire)) {
-                        active_played_samples_ += static_cast<uint64_t>(written);
-                    }
+                    arbiter_.RecordPlayedSamples(block.channel, block.task_id,
+                                                 block.generation, static_cast<uint64_t>(written));
                 }
             }
         }

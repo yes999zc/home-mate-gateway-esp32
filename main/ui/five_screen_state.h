@@ -681,8 +681,25 @@ public:
         vx_ = 0.0f;
         vy_ = 0.0f;
         score_ = 0;
+        ClearCalibration();
         SpawnStar(96.0f, 80.0f);
     }
+
+    // Captures the current resting gravity orientation (upright 180 deg, upright 0 deg,
+    // or flat on desk) as neutral (0, 0) so tilting in any posture controls the sprite.
+    void CalibrateNeutral(int16_t ax_mg, int16_t ay_mg, bool rotated_180) {
+        base_x_mg_ = rotated_180 ? -static_cast<int32_t>(ax_mg) : static_cast<int32_t>(ax_mg);
+        base_y_mg_ = rotated_180 ? -static_cast<int32_t>(ay_mg) : static_cast<int32_t>(ay_mg);
+        has_baseline_ = true;
+    }
+
+    void ClearCalibration() {
+        base_x_mg_ = 0;
+        base_y_mg_ = 0;
+        has_baseline_ = false;
+    }
+
+    bool is_calibrated() const { return has_baseline_; }
 
     void SpawnStar(float center_x, float center_y) {
         if (!std::isfinite(center_x) || !std::isfinite(center_y)) {
@@ -703,9 +720,11 @@ public:
 
     bool StepImu(int16_t ax_mg, int16_t ay_mg, bool rotated_180) {
         const int32_t eff_x =
-            rotated_180 ? -static_cast<int32_t>(ax_mg) : static_cast<int32_t>(ax_mg);
+            (rotated_180 ? -static_cast<int32_t>(ax_mg) : static_cast<int32_t>(ax_mg)) -
+            base_x_mg_;
         const int32_t eff_y =
-            rotated_180 ? -static_cast<int32_t>(ay_mg) : static_cast<int32_t>(ay_mg);
+            (rotated_180 ? -static_cast<int32_t>(ay_mg) : static_cast<int32_t>(ay_mg)) -
+            base_y_mg_;
         const int32_t dx_mg = ApplyDeadzoneMg(eff_x);
         const int32_t dy_mg = ApplyDeadzoneMg(eff_y);
 
@@ -788,6 +807,9 @@ private:
     }
 
     bool active_ = false;
+    bool has_baseline_ = false;
+    int32_t base_x_mg_ = 0;
+    int32_t base_y_mg_ = 0;
     uint32_t score_ = 0;
     uint32_t high_score_ = 0;
     float player_x_ = 0.0f;

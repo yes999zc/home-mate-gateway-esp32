@@ -20,6 +20,7 @@
 
 #include "audio/afe_engine.h"
 #include "audio/duplex_echo_gate.h"
+#include "audio/playback_arbiter.h"
 #include "audio/resampler.h"
 #include "board/audio_codec.h"
 #include "protocol/northbound_frames.h"
@@ -62,14 +63,16 @@ public:
     bool IsMicStreaming() const { return mic_streaming_.load(std::memory_order_acquire); }
 
     // Playback commands from hm-core
-    void BeginStreamPlay(const std::string& task_id, uint32_t sample_rate, uint16_t channels);
+    void BeginStreamPlay(const std::string& task_id, uint32_t sample_rate, uint16_t channels,
+                         AudioChannel channel = AudioChannel::kVoice);
     void PushStreamChunk(const std::string& task_id, uint64_t seq, const std::string& audio_b64);
     void EndStreamPlay(const std::string& task_id);
     // Returns false and populates `error_detail` (without clobbering active playback)
     // if base64 decoding or RIFF/WAVE PCM16 validation fails.
     bool PlayWholeAudio(const std::string& task_id, const std::string& format, uint32_t sample_rate,
                         uint16_t channels, const std::string& audio_b64,
-                        std::string* error_detail = nullptr);
+                        std::string* error_detail = nullptr,
+                        AudioChannel channel = AudioChannel::kVoice);
     void StopPlay(const std::string& task_id, bool flush);
 
     // Full teardown on TCP disconnect/EOF (clears all queued playback without hanging).
@@ -84,13 +87,6 @@ public:
     uint32_t PlaybackChunkCount() const { return playback_chunks_.load(std::memory_order_relaxed); }
 
 private:
-    struct PlayPcmBlock {
-        std::string task_id;
-        uint64_t generation = 0;
-        std::vector<int16_t> pcm_24k;
-        bool is_end = false;
-    };
-
     static void CaptureTaskEntry(void* arg);
     static void FetchTaskEntry(void* arg);
     static void PlaybackTaskEntry(void* arg);
@@ -119,17 +115,11 @@ private:
     std::atomic<uint64_t> echo_degraded_ms_{0};
     std::atomic<uint32_t> uplink_chunks_{0};
     std::atomic<uint32_t> playback_chunks_{0};
-    std::atomic<uint64_t> play_generation_{0};
     std::atomic<int64_t> last_spectrum_emit_us_{0};
 
-    // Playback stream state protected by play_mutex_
+    // Dual-channel (voice + media) playback state protected by play_mutex_
     std::mutex play_mutex_;
-    std::string active_task_id_;
-    uint64_t expected_chunk_seq_ = 0;
-    uint64_t active_played_samples_ = 0;
-    size_t queued_play_samples_ = 0;
-    PlaybackResampler resampler_{24000};
-    std::deque<PlayPcmBlock> play_queue_;
+    DualChannelPlaybackArbiter arbiter_;
     SemaphoreHandle_t play_sem_ = nullptr;
 
     TaskHandle_t capture_task_ = nullptr;

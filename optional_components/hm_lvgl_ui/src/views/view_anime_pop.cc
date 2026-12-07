@@ -110,20 +110,21 @@ public:
         lv_obj_remove_flag(clock_card_, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(clock_card_, LV_OBJ_FLAG_CLICKABLE);
 
-        clock_label_ = lv_label_create(clock_card_);
-        lv_obj_set_pos(clock_label_, 14, 10);
-        lv_obj_set_style_text_font(clock_label_, &lv_font_montserrat_48, 0);
-        lv_obj_set_style_text_color(clock_label_, lv_color_hex(0xFACC15), 0);
-        lv_obj_set_style_transform_skew_x(clock_label_, -140, 0);
-        lv_label_set_text(clock_label_, "--:--");
-
         meta_label_ = lv_label_create(clock_card_);
-        lv_obj_set_pos(meta_label_, 154, 12);
-        lv_obj_set_width(meta_label_, 66);
+        lv_obj_set_pos(meta_label_, 10, 4);
+        lv_obj_set_width(meta_label_, 208);
+        lv_label_set_long_mode(meta_label_, LV_LABEL_LONG_CLIP);
         lv_obj_set_style_text_align(meta_label_, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_style_text_font(meta_label_, font, 0);
         lv_obj_set_style_text_color(meta_label_, lv_color_hex(0x22D3EE), 0);
         lv_label_set_text(meta_label_, "");
+
+        clock_label_ = lv_label_create(clock_card_);
+        lv_obj_set_pos(clock_label_, 16, 24);
+        lv_obj_set_style_text_font(clock_label_, &lv_font_montserrat_48, 0);
+        lv_obj_set_style_text_color(clock_label_, lv_color_hex(0xFACC15), 0);
+        lv_obj_set_style_transform_skew_x(clock_label_, -140, 0);
+        lv_label_set_text(clock_label_, "--:--");
 
         // 4. Angular status badge
         badge_card_ = lv_obj_create(root_);
@@ -187,7 +188,7 @@ public:
     }
 
     void OnHide() override {
-        diff_sprite_.Unload(true);
+        diff_cache_.UnloadAll(true);
         pose_sprite_.Unload(true);
         bg_asset_.Unload(true);
         root_ = nullptr;
@@ -234,9 +235,9 @@ private:
         pose_sprite_.LoadPng(host_, PoseFilenameS2(pose), pose_img_);
         const char* diff_file = DiffFilenameS2(diff);
         if (diff_file != nullptr) {
-            diff_sprite_.LoadPng(host_, diff_file, diff_img_);
+            diff_cache_.ShowPng(host_, diff_file, diff_img_);
         } else {
-            diff_sprite_.HideAndUnload(false);
+            diff_cache_.HideOnly();
         }
 
         bounce_phase_ += 0.12f;
@@ -263,8 +264,8 @@ private:
         }
 
         if (snap.telemetry.has_battery) {
-            char mb[24];
-            std::snprintf(mb, sizeof(mb), "%s\n%u%%%s",
+            char mb[32];
+            std::snprintf(mb, sizeof(mb), "%s · %u%%%s",
                           ServerLinkText(snap.link_visual),
                           static_cast<unsigned>(snap.telemetry.battery_pct),
                           snap.telemetry.charging ? "+" : "");
@@ -329,7 +330,7 @@ private:
 
     ManagedRgb565Background bg_asset_;
     ManagedRgb565A8Sprite pose_sprite_;
-    ManagedRgb565A8Sprite diff_sprite_;
+    ManagedRgb565A8SpriteCache<4> diff_cache_;
     float bounce_phase_ = 0.0f;
 };
 

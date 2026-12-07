@@ -115,13 +115,14 @@ def build_backdrop_jpeg(src_path: Path, dst_path: Path, size: tuple[int, int], q
             y0 = (sh - new_h) // 2
             im = im.crop((0, y0, sw, y0 + new_h))
     resized = im.resize(size, Image.Resampling.LANCZOS)
+    resized = resized.filter(ImageFilter.UnsharpMask(radius=0.8, percent=45, threshold=2))
     resized.save(
         dst_path,
         format="JPEG",
         quality=quality,
         optimize=True,
         progressive=False,
-        subsampling=2,
+        subsampling=0,
     )
 
 
@@ -1215,9 +1216,9 @@ def verify_assets() -> int:
 def generate_all() -> None:
     UI_ASSETS_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Step A: Backdrops
-    build_backdrop_jpeg(RAW_S1_BG, UI_ASSETS_DIR / "s1_bg.jpg", S1_BG_SIZE, quality=88)
-    build_backdrop_jpeg(RAW_S2_BG, UI_ASSETS_DIR / "s2_bg.jpg", S2_BG_SIZE, quality=86)
+    # Step A: Backdrops (4:4:4 crisp chroma, Baseline SOF0)
+    build_backdrop_jpeg(RAW_S1_BG, UI_ASSETS_DIR / "s1_bg.jpg", S1_BG_SIZE, quality=92)
+    build_backdrop_jpeg(RAW_S2_BG, UI_ASSETS_DIR / "s2_bg.jpg", S2_BG_SIZE, quality=90)
 
     # Step B: S1 & S2 Chroma-Key + De-spill + Uniform Face Alignment
     s1_aln = align_and_scale_sheet(
@@ -1228,9 +1229,9 @@ def generate_all() -> None:
     )
 
     for pose, img in s1_aln.poses_1x.items():
-        save_rgba_png(img, UI_ASSETS_DIR / f"s1_pose_{pose}.png", quantize_colors=256, prune_specks=True)
+        save_rgba_png(img, UI_ASSETS_DIR / f"s1_pose_{pose}.png", quantize_colors=None, prune_specks=True)
     for pose, img in s2_aln.poses_1x.items():
-        save_rgba_png(img, UI_ASSETS_DIR / f"s2_pose_{pose}.png", quantize_colors=256, prune_specks=True)
+        save_rgba_png(img, UI_ASSETS_DIR / f"s2_pose_{pose}.png", quantize_colors=None, prune_specks=True)
 
     # Step C: Real-Artwork Eye & Mouth Diff Extraction
     s1_diffs = generate_diffs_for_sheet(s1_aln, S1_DIFF_SIZE, is_s2=False)
@@ -1242,7 +1243,7 @@ def generate_all() -> None:
         save_rgba_png(img, UI_ASSETS_DIR / fname, quantize_colors=None)
 
     # Screen 5 game icon from real s2_pose_idle head
-    save_rgba_png(build_s5_game_icon(s2_aln), UI_ASSETS_DIR / "s5_game_icon.png", quantize_colors=256)
+    save_rgba_png(build_s5_game_icon(s2_aln), UI_ASSETS_DIR / "s5_game_icon.png", quantize_colors=None)
 
     # Step D/E: Anchors header & High-fidelity Preview Sheets
     write_anchors_header(s1_aln.diff_offset, s2_aln.diff_offset)
