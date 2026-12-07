@@ -7,6 +7,8 @@
 #include <cassert>
 #include <esp_log.h>
 
+#include "touch_ft6336.h"
+
 namespace hm {
 
 namespace {
@@ -16,6 +18,7 @@ constexpr uint32_t kDmaFrameNum = 240;
 
 template <typename Fn>
 esp_err_t RetryCodecI2cOnTimeout(const char* op, Fn&& fn) {
+    SharedI2c1AccessGuard i2c_guard;
     esp_err_t err = fn();
     if (err == ESP_ERR_TIMEOUT) {
         ESP_LOGW(kTag, "%s timed out on shared I2C1, retrying once", op);

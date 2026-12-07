@@ -14,6 +14,7 @@
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <mutex>
 
 namespace hm {
 
@@ -30,6 +31,8 @@ constexpr uint32_t kTapBootGuardMs = 3000;
 
 static i2c_master_bus_handle_t s_shared_i2c_bus = nullptr;
 static std::atomic<int64_t> s_i2c_last_reset_us{0};
+static std::mutex s_shared_i2c1_mutex;
+static std::atomic<int> s_i2c1_poll_pause_depth{0};
 
 static TouchPhantomFilter s_filter;
 static uint32_t s_touch_ready_ms = 0;
@@ -51,8 +54,19 @@ static esp_err_t Ft6336ReadData(esp_lcd_touch_handle_t tp) {
     }
 
     uint8_t reg_buf[13] = {};
-    const esp_err_t err =
-        esp_lcd_panel_io_rx_param(tp->io, kFt6336RegTdStatus, reg_buf, sizeof(reg_buf));
+    esp_err_t err = ESP_OK;
+    {
+        SharedI2c1PollGuard i2c_guard;
+        if (!i2c_guard.acquired()) {
+            // Camera init/deinit or another I2C1 owner holds the bus: skip cleanly
+            // without blocking LVGL or bumping touch error/reset counters.
+            portENTER_CRITICAL(&tp->data.lock);
+            tp->data.points = 0;
+            portEXIT_CRITICAL(&tp->data.lock);
+            return ESP_OK;
+        }
+        err = esp_lcd_panel_io_rx_param(tp->io, kFt6336RegTdStatus, reg_buf, sizeof(reg_buf));
+    }
     if (err != ESP_OK) {
         portENTER_CRITICAL(&tp->data.lock);
         tp->data.points = 0;
@@ -150,6 +164,45 @@ static esp_err_t Ft6336Del(esp_lcd_touch_handle_t tp) {
 }
 }  // namespace
 
+SharedI2c1PollPauseGuard::SharedI2c1PollPauseGuard() {
+    s_i2c1_poll_pause_depth.fetch_add(1, std::memory_order_acq_rel);
+    // Drain barrier: wait for any in-flight FT6336/IMU/reset transaction to finish.
+    std::lock_guard<std::mutex> drain(s_shared_i2c1_mutex);
+}
+
+SharedI2c1PollPauseGuard::~SharedI2c1PollPauseGuard() {
+    s_i2c1_poll_pause_depth.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+SharedI2c1PollGuard::SharedI2c1PollGuard() {
+    if (s_i2c1_poll_pause_depth.load(std::memory_order_acquire) > 0) {
+        return;
+    }
+    if (!s_shared_i2c1_mutex.try_lock()) {
+        return;
+    }
+    // Re-check after locking so a pause starting concurrently always drains cleanly.
+    if (s_i2c1_poll_pause_depth.load(std::memory_order_acquire) > 0) {
+        s_shared_i2c1_mutex.unlock();
+        return;
+    }
+    acquired_ = true;
+}
+
+SharedI2c1PollGuard::~SharedI2c1PollGuard() {
+    if (acquired_) {
+        s_shared_i2c1_mutex.unlock();
+    }
+}
+
+SharedI2c1AccessGuard::SharedI2c1AccessGuard() {
+    s_shared_i2c1_mutex.lock();
+}
+
+SharedI2c1AccessGuard::~SharedI2c1AccessGuard() {
+    s_shared_i2c1_mutex.unlock();
+}
+
 void RegisterSharedI2cBus(i2c_master_bus_handle_t bus) {
     s_shared_i2c_bus = bus;
 }
@@ -160,6 +213,11 @@ void TryResetSharedI2cBus(const char* source, esp_err_t err) {
     }
     // Reset shared I2C1 ONLY on actual bus-hang errors, never on single-slave NACK.
     if (err != ESP_ERR_TIMEOUT && err != ESP_ERR_INVALID_STATE) {
+        return;
+    }
+    // Never reset shared I2C1 while camera init/deinit or another I2C1 transaction is active.
+    SharedI2c1PollGuard i2c_guard;
+    if (!i2c_guard.acquired()) {
         return;
     }
     const int64_t now_us = esp_timer_get_time();

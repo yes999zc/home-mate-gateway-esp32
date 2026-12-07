@@ -10,10 +10,25 @@
 #include <cstring>
 
 #ifdef ESP_PLATFORM
+#include <esp_app_desc.h>
 #include <mbedtls/base64.h>
 #endif
 
 namespace hm {
+
+const char* GatewayVersion() {
+#ifdef ESP_PLATFORM
+    const esp_app_desc_t* desc = esp_app_get_description();
+    if (desc != nullptr && desc->version[0] != '\0') {
+        return desc->version;
+    }
+#endif
+#ifdef HM_GATEWAY_VERSION_STR
+    return HM_GATEWAY_VERSION_STR;
+#else
+    return "0.2.0";
+#endif
+}
 
 namespace {
 
@@ -448,7 +463,7 @@ std::string EncodeHelloFrame(const HelloDeviceDescriptor& dev,
     cJSON* versions = cJSON_AddArrayToObject(root, "supported_versions");
     cJSON_AddItemToArray(versions, cJSON_CreateNumber(kProtocolVersion));
     cJSON_AddStringToObject(root, "gateway", kGatewayName);
-    cJSON_AddStringToObject(root, "gateway_version", kGatewayVersion);
+    cJSON_AddStringToObject(root, "gateway_version", GatewayVersion());
     cJSON* devices = cJSON_AddArrayToObject(root, "devices");
     cJSON_AddItemToArray(devices, BuildHelloDeviceObject(dev));
     if (aec_tail_ms.has_value()) {
@@ -753,7 +768,7 @@ std::string EncodeProtocolErrorFrame(const std::string& reason) {
     cJSON_AddStringToObject(root, "type", "protocol_error");
     cJSON_AddNumberToObject(root, "protocol", kProtocolVersion);
     cJSON_AddNumberToObject(root, "min_protocol", kProtocolVersion);
-    cJSON_AddStringToObject(root, "gateway_version", kGatewayVersion);
+    cJSON_AddStringToObject(root, "gateway_version", GatewayVersion());
     cJSON_AddStringToObject(root, "reason", reason.c_str());
     return SerializeAndFree(root);
 }

@@ -196,7 +196,22 @@ void WifiProvisioning::ReconnectTimerCb(void* arg) {
     }
     const esp_err_t err = esp_wifi_connect();
     if (err != ESP_OK) {
-        ESP_LOGW(kTag, "Scheduled STA reconnect failed: %s", esp_err_to_name(err));
+        const bool ever = self->ever_connected_.load(std::memory_order_acquire);
+        const uint32_t attempt =
+            self->reconnect_backoff_attempt_.load(std::memory_order_acquire);
+        const WifiDisconnectDecision retry = PlanWifiConnectErrorRetry(ever, attempt);
+        self->reconnect_backoff_attempt_.store(retry.next_backoff_attempt,
+                                               std::memory_order_release);
+        ESP_LOGW(kTag, "Scheduled STA reconnect failed (%s); re-arming timer in %lu ms",
+                 esp_err_to_name(err), static_cast<unsigned long>(retry.delay_ms));
+        // Lock-free re-arm directly on the active one-shot handle so we never
+        // invert locks against timer_mutex_ + esp_timer_stop_blocking().
+        if (self->reconnect_timer_ != nullptr &&
+            !self->portal_active_.load(std::memory_order_acquire) &&
+            !self->connected_.load(std::memory_order_acquire)) {
+            const uint64_t timeout_us = static_cast<uint64_t>(retry.delay_ms) * 1000ULL;
+            (void)esp_timer_start_once(self->reconnect_timer_, timeout_us);
+        }
     }
 }
 
@@ -221,7 +236,28 @@ void WifiProvisioning::WifiEventHandler(void* arg, esp_event_base_t base, int32_
     if (self == nullptr) return;
 
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
+        const esp_err_t err = esp_wifi_connect();
+        if (err != ESP_OK && !self->portal_active_.load(std::memory_order_acquire)) {
+            const bool ever = self->ever_connected_.load(std::memory_order_acquire);
+            const uint32_t attempt =
+                self->reconnect_backoff_attempt_.load(std::memory_order_acquire);
+            const WifiDisconnectDecision retry = PlanWifiConnectErrorRetry(ever, attempt);
+            self->reconnect_backoff_attempt_.store(retry.next_backoff_attempt,
+                                                   std::memory_order_release);
+            ESP_LOGW(kTag, "Initial STA connect failed (%s); scheduling retry in %lu ms",
+                     esp_err_to_name(err), static_cast<unsigned long>(retry.delay_ms));
+            self->ScheduleReconnect(retry.delay_ms);
+        }
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
+        self->ap_client_count_.fetch_add(1U, std::memory_order_acq_rel);
+        self->portal_last_activity_us_.store(esp_timer_get_time(), std::memory_order_release);
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STADISCONNECTED) {
+        uint32_t cur = self->ap_client_count_.load(std::memory_order_acquire);
+        while (cur > 0U &&
+               !self->ap_client_count_.compare_exchange_weak(cur, cur - 1U,
+                                                             std::memory_order_acq_rel)) {
+        }
+        self->portal_last_activity_us_.store(esp_timer_get_time(), std::memory_order_release);
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const bool was = self->connected_.exchange(false, std::memory_order_acq_rel);
         if (was && self->on_link_changed_) {
@@ -375,6 +411,30 @@ bool WifiProvisioning::StartStaOrPortal(const GatewaySettings& cfg,
 void WifiProvisioning::PollPendingPortal() {
     if (portal_requested_.exchange(false, std::memory_order_acq_rel)) {
         EnterConfigPortal();
+        return;
+    }
+    if (portal_active_.load(std::memory_order_acquire)) {
+        GatewaySettings saved_cfg;
+        {
+            std::lock_guard<std::mutex> lock(cfg_mutex_);
+            saved_cfg = active_cfg_;
+        }
+        const bool has_saved = !saved_cfg.wifi_ssid.empty();
+        const uint32_t clients = ap_client_count_.load(std::memory_order_acquire);
+        const int64_t now_us = esp_timer_get_time();
+        const int64_t last_us = portal_last_activity_us_.load(std::memory_order_acquire);
+        const uint64_t idle_ms =
+            (now_us > last_us) ? static_cast<uint64_t>((now_us - last_us) / 1000LL) : 0ULL;
+        if (ShouldExitIdlePortal(true, has_saved, clients, idle_ms)) {
+            ESP_LOGW(kTag,
+                     "SoftAP idle for %llu ms with 0 clients; closing open AP and retrying saved STA '%s'",
+                     static_cast<unsigned long long>(idle_ms), saved_cfg.wifi_ssid.c_str());
+            StopPortalHttpServer();
+            esp_wifi_stop();
+            portal_active_.store(false, std::memory_order_release);
+            ap_client_count_.store(0U, std::memory_order_release);
+            StartStaOrPortal(saved_cfg, on_link_changed_);
+        }
     }
 }
 
@@ -382,6 +442,8 @@ void WifiProvisioning::EnterConfigPortal() {
     if (portal_active_.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
+    ap_client_count_.store(0U, std::memory_order_release);
+    portal_last_activity_us_.store(esp_timer_get_time(), std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(timer_mutex_);
         if (reconnect_timer_ != nullptr) {
@@ -441,12 +503,18 @@ void WifiProvisioning::StopPortalHttpServer() {
 }
 
 esp_err_t WifiProvisioning::PortalGetHandler(httpd_req_t* req) {
+    if (auto* self = static_cast<WifiProvisioning*>(req->user_ctx); self != nullptr) {
+        self->portal_last_activity_us_.store(esp_timer_get_time(), std::memory_order_release);
+    }
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     return httpd_resp_send(req, kPortalHtml, HTTPD_RESP_USE_STRLEN);
 }
 
 esp_err_t WifiProvisioning::PortalPostHandler(httpd_req_t* req) {
     auto* self = static_cast<WifiProvisioning*>(req->user_ctx);
+    if (self != nullptr) {
+        self->portal_last_activity_us_.store(esp_timer_get_time(), std::memory_order_release);
+    }
     if (req->content_len > kMaxPortalBodyBytes) {
         httpd_resp_set_status(req, "413 Payload Too Large");
         httpd_resp_set_type(req, "text/plain; charset=utf-8");

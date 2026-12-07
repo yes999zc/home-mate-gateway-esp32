@@ -18,9 +18,12 @@ HARNESS_CPP = r"""
 #include "net/wifi_reconnect_backoff.h"
 
 int main() {
-    // 1. Constants match specification
-    static_assert(hm::kMaxStaInitialRetries == 8);
+    // 1. Constants match P1-2 specification (>= 180 s cold-boot STA budget + 5 min SoftAP idle exit)
+    static_assert(hm::kMaxStaInitialRetries == 15);
     static_assert(hm::kInitialStaRetryDelayMs == 1000U);
+    static_assert(hm::TotalInitialStaRetryBudgetMs() >= 180000U);
+    static_assert(hm::TotalInitialStaRetryBudgetMs() == 183000U);
+    static_assert(hm::kPortalIdleTimeoutMs == 300000U);
     static_assert(hm::kReconnectBackoffScheduleMs.size() == 5);
     static_assert(hm::kReconnectBackoffScheduleMs[0] == 1000U);
     static_assert(hm::kReconnectBackoffScheduleMs[1] == 2000U);
@@ -30,8 +33,11 @@ int main() {
 
     // 2. Direct delay helper
     assert(hm::WifiReconnectBackoffDelayMs(false, 0) == 1000U);
-    assert(hm::WifiReconnectBackoffDelayMs(false, 4) == 1000U);
-    assert(hm::WifiReconnectBackoffDelayMs(false, 999) == 1000U);
+    assert(hm::WifiReconnectBackoffDelayMs(false, 1) == 2000U);
+    assert(hm::WifiReconnectBackoffDelayMs(false, 2) == 5000U);
+    assert(hm::WifiReconnectBackoffDelayMs(false, 3) == 10000U);
+    assert(hm::WifiReconnectBackoffDelayMs(false, 4) == 15000U);
+    assert(hm::WifiReconnectBackoffDelayMs(false, 999) == 15000U);
     assert(hm::WifiReconnectBackoffDelayMs(true, 0) == 1000U);
     assert(hm::WifiReconnectBackoffDelayMs(true, 1) == 2000U);
     assert(hm::WifiReconnectBackoffDelayMs(true, 2) == 5000U);
@@ -40,24 +46,48 @@ int main() {
     assert(hm::WifiReconnectBackoffDelayMs(true, 5) == 30000U);
     assert(hm::WifiReconnectBackoffDelayMs(true, std::numeric_limits<uint32_t>::max()) == 30000U);
 
-    // 3. Never connected before: n = 1..8 -> 1000 ms retry; n = 9 -> SoftAP portal fallback
+    // 3. Cold-boot saved credentials: n = 1..15 retries span 183 s (>= 180 s); n = 16 -> SoftAP portal
+    uint32_t cold_budget = 0U;
     for (int n = 1; n <= hm::kMaxStaInitialRetries; ++n) {
         const auto d = hm::PlanWifiDisconnectReconnect(false, false, n, 0);
         assert(d.should_reconnect);
         assert(!d.request_portal);
-        assert(d.delay_ms == 1000U);
+        assert(d.delay_ms == hm::WifiInitialStaRetryDelayMs(n));
         assert(d.next_backoff_attempt == 0U);
+        cold_budget += d.delay_ms;
     }
+    assert(cold_budget >= 180000U);
     {
-        const auto d9 = hm::PlanWifiDisconnectReconnect(false, false, 9, 0);
-        assert(!d9.should_reconnect);
-        assert(d9.request_portal);
-        assert(d9.delay_ms == 0U);
+        const auto d16 = hm::PlanWifiDisconnectReconnect(false, false, hm::kMaxStaInitialRetries + 1, 0);
+        assert(!d16.should_reconnect);
+        assert(d16.request_portal);
+        assert(d16.delay_ms == 0U);
 
-        const auto d10 = hm::PlanWifiDisconnectReconnect(false, false, 10, 0);
-        assert(!d10.should_reconnect);
-        assert(d10.request_portal);
+        const auto d17 = hm::PlanWifiDisconnectReconnect(false, false, hm::kMaxStaInitialRetries + 2, 0);
+        assert(!d17.should_reconnect);
+        assert(d17.request_portal);
     }
+
+    // 3b. Synchronous esp_wifi_connect() error always re-arms reconnect timer with bounded backoff
+    {
+        uint32_t a = 0;
+        for (int i = 0; i < 6; ++i) {
+            const auto r = hm::PlanWifiConnectErrorRetry(false, a);
+            assert(r.should_reconnect);
+            assert(!r.request_portal);
+            assert(r.delay_ms >= 1000U && r.delay_ms <= 15000U);
+            a = r.next_backoff_attempt;
+        }
+        const auto r_ever = hm::PlanWifiConnectErrorRetry(true, 4);
+        assert(r_ever.should_reconnect && r_ever.delay_ms == 30000U && r_ever.next_backoff_attempt == 4U);
+    }
+
+    // 3c. SoftAP 5-minute no-client idle auto-exit policy (only when saved credentials exist)
+    assert(!hm::ShouldExitIdlePortal(false, true, 0, 300000U));
+    assert(!hm::ShouldExitIdlePortal(true, false, 0, 600000U));
+    assert(!hm::ShouldExitIdlePortal(true, true, 1, 600000U));
+    assert(!hm::ShouldExitIdlePortal(true, true, 0, 299999U));
+    assert(hm::ShouldExitIdlePortal(true, true, 0, 300000U));
 
     // 4. Connected before (ever_connected || was_connected): exponential backoff 1s->2s->5s->15s->30s cap
     {
@@ -171,11 +201,19 @@ def verify_static_contracts() -> None:
     ]:
         assert needle in prov_h, f"Missing {needle} in wifi_provisioning.h"
 
-    # ReconnectTimerCb must be completely lock-free and check !portal_active_ && !connected_
+    # ReconnectTimerCb must be completely lock-free, check !portal_active_ && !connected_,
+    # and re-arm reconnect_timer_ via PlanWifiConnectErrorRetry + esp_timer_start_once on error (P1-2)
     cb_body = extract_cpp_function_body(prov_cc, r"void\s+WifiProvisioning::ReconnectTimerCb\s*\([^)]*\)\s*\{")
     for forbidden in ["timer_mutex_", "cfg_mutex_", "lock_guard", "unique_lock", "DisplayLockGuard", "ESP_ERROR_CHECK"]:
         assert forbidden not in cb_body, f"ReconnectTimerCb must not use {forbidden}"
     assert "portal_active_" in cb_body and "connected_" in cb_body and "esp_wifi_connect()" in cb_body
+    assert "PlanWifiConnectErrorRetry(" in cb_body and "esp_timer_start_once(" in cb_body
+
+    # PollPendingPortal must check ShouldExitIdlePortal and return to STA when idle (P1-2)
+    poll_body = extract_cpp_function_body(
+        prov_cc, r"void\s+WifiProvisioning::PollPendingPortal\s*\(\s*\)\s*\{"
+    )
+    assert "ShouldExitIdlePortal(" in poll_body and "StartStaOrPortal(" in poll_body
 
     # StartStaOrPortal: timer created before event handler registration; STA branch stops timer & resets backoff
     start_body = extract_cpp_function_body(

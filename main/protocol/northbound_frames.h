@@ -15,7 +15,9 @@ namespace hm {
 
 static constexpr uint32_t kProtocolVersion = 2;
 static constexpr const char* kGatewayName = "home-mate-gateway-esp32";
-static constexpr const char* kGatewayVersion = "0.1.1";
+// Returns the live firmware version string from ESP-IDF app descriptor (PROJECT_VER)
+// on device builds, or HM_GATEWAY_VERSION_STR on host test builds (P2-4).
+const char* GatewayVersion();
 
 static constexpr const char* kCameraCapability = "camera";
 static constexpr size_t kCameraFrameMaxB64Bytes = 128 * 1024;  // 131072 bytes

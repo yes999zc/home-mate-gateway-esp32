@@ -8,17 +8,24 @@
 #include <algorithm>
 #include <cstdlib>
 #include <esp_camera.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
 #include "board/chd_box_config.h"
 #include "protocol/northbound_frames.h"
+#include "touch_ft6336.h"
 
 namespace hm {
 
 namespace {
 constexpr const char* kTag = "HM_CAM";
+// VGA RGB565 (640x480x2 = 614,400 B) + 64 KiB fragmentation slack; JPEG 2x96 KiB + 32 KiB slack.
+constexpr size_t kRgb565MinContigPsramBytes = 640U * 480U * 2U;
+constexpr size_t kRgb565ReservePsramBytes = kRgb565MinContigPsramBytes + 64U * 1024U;
+constexpr size_t kJpegMinContigPsramBytes = 96U * 1024U;
+constexpr size_t kJpegReservePsramBytes = 2U * 96U * 1024U + 32U * 1024U;
 
 framesize_t FramesizeForMaxWidth(uint32_t max_width) {
     if (max_width < 480U) {
@@ -74,10 +81,55 @@ ChdCamera::~ChdCamera() {
     Deinit();
 }
 
+void ChdCamera::AcquirePsramReserveLocked() {
+    if (psram_reserve_ != nullptr || !ready_.load(std::memory_order_acquire)) {
+        return;
+    }
+    const size_t reserve_bytes =
+        is_rgb565_ ? kRgb565ReservePsramBytes : kJpegReservePsramBytes;
+    void* block = heap_caps_malloc(reserve_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (block != nullptr) {
+        psram_reserve_ = block;
+        psram_reserve_bytes_ = reserve_bytes;
+    } else {
+        ESP_LOGW(kTag,
+                 "PSRAM reserve (%u B) unavailable (largest_free=%u B); capture will rely on free pool",
+                 static_cast<unsigned>(reserve_bytes),
+                 static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+    }
+}
+
+void ChdCamera::ReleasePsramReserveLocked() {
+    if (psram_reserve_ != nullptr) {
+        heap_caps_free(psram_reserve_);
+        psram_reserve_ = nullptr;
+        psram_reserve_bytes_ = 0;
+    }
+}
+
 bool ChdCamera::PowerUpLocked(bool allow_probe_fallback) {
     if (active_) {
         return true;
     }
+    // Pause FT6336/IMU I2C1 polling & bus-reset, then serialize against codec I2C1
+    // during esp_camera_init() / SCCB probing to avoid ESP-IDF 6.1 lockless I2C1 races.
+    SharedI2c1PollPauseGuard poll_pause;
+    SharedI2c1AccessGuard i2c_access;
+
+    ReleasePsramReserveLocked();
+    if (!allow_probe_fallback) {
+        const size_t min_contig =
+            is_rgb565_ ? kRgb565MinContigPsramBytes : kJpegMinContigPsramBytes;
+        const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+        if (largest < min_contig) {
+            ESP_LOGW(kTag,
+                     "Camera wake skipped (fail-closed): largest contiguous PSRAM=%u B < %u B",
+                     static_cast<unsigned>(largest), static_cast<unsigned>(min_contig));
+            AcquirePsramReserveLocked();
+            return false;
+        }
+    }
+
     camera_config_t cfg = BuildBaseConfig(is_rgb565_);
     esp_err_t err = esp_camera_init(&cfg);
     if (err == ESP_ERR_NOT_SUPPORTED && allow_probe_fallback && !is_rgb565_) {
@@ -87,13 +139,17 @@ bool ChdCamera::PowerUpLocked(bool allow_probe_fallback) {
         err = esp_camera_init(&cfg);
     }
     if (err != ESP_OK) {
-        ESP_LOGW(kTag, "Camera power-up failed (err=0x%x)", static_cast<unsigned>(err));
+        ESP_LOGW(kTag, "Camera power-up failed (err=0x%x, largest_psram=%u B)",
+                 static_cast<unsigned>(err),
+                 static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+        AcquirePsramReserveLocked();
         return false;
     }
 
     sensor_t* s = esp_camera_sensor_get();
     if (s == nullptr) {
         esp_camera_deinit();
+        AcquirePsramReserveLocked();
         return false;
     }
 
@@ -122,11 +178,19 @@ void ChdCamera::EnterStandbyLocked() {
     if (!active_) {
         return;
     }
-    esp_camera_deinit();
-    active_ = false;
-    has_applied_flip_ = false;
-    // Allow shared I2C1 bus & GC2145 SCCB pins to settle briefly after stopping XCLK.
-    vTaskDelay(pdMS_TO_TICKS(25));
+    {
+        SharedI2c1PollPauseGuard poll_pause;
+        SharedI2c1AccessGuard i2c_access;
+        esp_camera_deinit();
+        active_ = false;
+        has_applied_flip_ = false;
+        // Allow shared I2C1 bus & GC2145 SCCB pins to settle briefly after stopping XCLK.
+        vTaskDelay(pdMS_TO_TICKS(25));
+    }
+    // Re-claim contiguous PSRAM reservation immediately while heap is unfragmented.
+    if (ready_.load(std::memory_order_acquire)) {
+        AcquirePsramReserveLocked();
+    }
 }
 
 bool ChdCamera::Init(bool initial_flip, bool screen_rotated_180) {
@@ -155,15 +219,16 @@ bool ChdCamera::Init(bool initial_flip, bool screen_rotated_180) {
              is_rgb565_ ? "RGB565->JPEG" : "JPEG", initial_flip ? 1 : 0,
              screen_rotated_180_ ? 1 : 0);
 
-    // Stop 16 MHz XCLK + DVP DMA and release 614 KB PSRAM until an actual capture is requested.
+    // Stop 16 MHz XCLK + DVP DMA and pin contiguous PSRAM reservation until capture.
     EnterStandbyLocked();
     return true;
 }
 
 void ChdCamera::Deinit() {
     std::lock_guard<std::mutex> lock(cam_mutex_);
-    EnterStandbyLocked();
     ready_.store(false, std::memory_order_release);
+    EnterStandbyLocked();
+    ReleasePsramReserveLocked();
     sensor_name_.clear();
     is_rgb565_ = false;
     sensor_pid_ = 0;
@@ -204,6 +269,8 @@ bool ChdCamera::SetFlipped(bool flipped) {
     cam_flip_.store(flipped, std::memory_order_relaxed);
     has_applied_flip_ = false;
     if (active_) {
+        SharedI2c1PollPauseGuard poll_pause;
+        SharedI2c1AccessGuard i2c_access;
         ApplyEffectiveFlipLocked();
     }
     return ready_.load(std::memory_order_acquire);
@@ -217,6 +284,8 @@ void ChdCamera::SetScreenRotated180(bool rotated_180) {
     screen_rotated_180_ = rotated_180;
     has_applied_flip_ = false;
     if (active_) {
+        SharedI2c1PollPauseGuard poll_pause;
+        SharedI2c1AccessGuard i2c_access;
         ApplyEffectiveFlipLocked();
     }
 }
@@ -244,6 +313,10 @@ bool ChdCamera::CaptureJpeg(uint32_t max_width,
         }
         return false;
     }
+
+    // Hold shared I2C1 poll-pause across active DVP capture + standby teardown so
+    // FT6336/IMU never poll or reset I2C1 while camera SCCB/16 MHz XCLK is live.
+    SharedI2c1PollPauseGuard capture_poll_pause;
 
     if (!PowerUpLocked(/*allow_probe_fallback=*/false)) {
         if (out_err != nullptr) {
@@ -278,11 +351,15 @@ bool ChdCamera::CaptureJpeg(uint32_t max_width,
         bool ok = false;
 
         for (int attempt = 0; attempt < 3; ++attempt) {
-            if (s->set_framesize != nullptr && s->status.framesize != target_fs) {
-                s->set_framesize(s, target_fs);
-            }
-            if (s->set_quality != nullptr && s->status.quality != target_q) {
-                s->set_quality(s, target_q);
+            if ((s->set_framesize != nullptr && s->status.framesize != target_fs) ||
+                (s->set_quality != nullptr && s->status.quality != target_q)) {
+                SharedI2c1AccessGuard i2c_access;
+                if (s->set_framesize != nullptr && s->status.framesize != target_fs) {
+                    s->set_framesize(s, target_fs);
+                }
+                if (s->set_quality != nullptr && s->status.quality != target_q) {
+                    s->set_quality(s, target_q);
+                }
             }
             // Discard 2 warmup frames after wake so AE/AWB and geometry reflect current settings.
             for (int w = 0; w < 2; ++w) {

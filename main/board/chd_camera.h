@@ -58,6 +58,8 @@ private:
     bool PowerUpLocked(bool allow_probe_fallback);
     void EnterStandbyLocked();
     void ApplyEffectiveFlipLocked();
+    void AcquirePsramReserveLocked();
+    void ReleasePsramReserveLocked();
 
     mutable std::mutex cam_mutex_;
     std::atomic<bool> ready_{false};
@@ -69,6 +71,10 @@ private:
     bool is_rgb565_ = false;
     uint16_t sensor_pid_ = 0;
     std::string sensor_name_;
+    // Boot-reserved contiguous PSRAM slab handed off to esp_camera_init() and
+    // re-acquired on standby to prevent long-uptime PSRAM fragmentation OOM (P1-1).
+    void* psram_reserve_ = nullptr;
+    size_t psram_reserve_bytes_ = 0;
 };
 
 }  // namespace hm

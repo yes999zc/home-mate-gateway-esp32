@@ -65,6 +65,8 @@ private:
     std::atomic<bool> ever_connected_{false};
     std::atomic<bool> portal_active_{false};
     std::atomic<bool> portal_requested_{false};
+    std::atomic<uint32_t> ap_client_count_{0};
+    std::atomic<int64_t> portal_last_activity_us_{0};
     std::atomic<int> retry_count_{0};
     std::atomic<uint32_t> reconnect_backoff_attempt_{0};
     mutable std::mutex timer_mutex_;

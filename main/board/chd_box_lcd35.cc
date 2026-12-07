@@ -350,7 +350,15 @@ private:
             return;
         }
         int16_t ax = 0, ay = 0, az = 0;
-        if (!imu_.ReadAccelMg(&ax, &ay, &az)) {
+        bool imu_read_ok = false;
+        {
+            SharedI2c1PollGuard i2c_guard;
+            if (!i2c_guard.acquired()) {
+                return;
+            }
+            imu_read_ok = imu_.ReadAccelMg(&ax, &ay, &az);
+        }
+        if (!imu_read_ok) {
             if (++imu_err_streak_ >= 3) {
                 imu_err_streak_ = 0;
                 imu_backoff_until_ms_ = now_ms + 5000LL;

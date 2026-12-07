@@ -53,6 +53,8 @@ int main() {
     assert(cJSON_GetObjectItemCaseSensitive(root, "protocol")->valueint == 2);
     assert(cJSON_GetObjectItemCaseSensitive(root, "min_protocol")->valueint == 2);
     CheckFieldEq(root, "gateway", "home-mate-gateway-esp32");
+    CheckFieldEq(root, "gateway_version", HM_GATEWAY_VERSION_STR);
+    assert(std::strcmp(hm::GatewayVersion(), "0.1.1") != 0);
     CheckFieldEq(root, "profile_version", "esp32s3-afe-v1");
     CheckFieldEq(root, "auth_token", "tok123");
     assert(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(root, "devices")) == 1);
@@ -572,6 +574,17 @@ def find_cjson() -> tuple[Path | None, Path | None, list[str]]:
 
 
 def main() -> int:
+    import re
+    cmake_txt = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    ver_m = re.search(r'set\s*\(\s*PROJECT_VER\s+"([^"]+)"\s*\)', cmake_txt)
+    assert ver_m is not None, "CMakeLists.txt must define PROJECT_VER"
+    project_ver = ver_m.group(1)
+    assert project_ver != "0.1.1", f"PROJECT_VER unexpectedly stale: {project_ver}"
+    frames_h = (ROOT / "main/protocol/northbound_frames.h").read_text(encoding="utf-8")
+    assert '"0.1.1"' not in frames_h, "northbound_frames.h must not hardcode stale 0.1.1"
+    frames_cc = (ROOT / "main/protocol/northbound_frames.cc").read_text(encoding="utf-8")
+    assert "esp_app_get_description()" in frames_cc, "GatewayVersion() must read esp_app_get_description()->version on ESP_PLATFORM"
+
     cjson_inc, cjson_src, extra_link = find_cjson()
     with tempfile.TemporaryDirectory() as tmp:
         tmp_p = Path(tmp)
@@ -585,6 +598,7 @@ def main() -> int:
             objs.append(str(cjson_obj))
         subprocess.run([
             "c++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror",
+            f'-DHM_GATEWAY_VERSION_STR="{project_ver}"',
             "-I", str(ROOT / "main"),
             "-I", str(cjson_inc),
             str(harness),

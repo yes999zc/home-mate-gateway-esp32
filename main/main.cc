@@ -85,7 +85,7 @@ public:
         ESP_ERROR_CHECK(ret);
 
         UiLog::GetInstance().Add(UiLogLevel::kInfo, UiLogSource::kBoot, "BOOT",
-                                 "Home Mate ESP32 v%s", hm::kGatewayVersion);
+                                 "Home Mate ESP32 v%s", hm::GatewayVersion());
 
         assets_.Mount();
         srmodel_list_t* sr_models = assets_.LoadSrModels();
@@ -211,8 +211,10 @@ public:
                                      UiLogSource::kNet, "WIFI", up ? "Wi-Fi 已连接" : "Wi-Fi 断开");
             if (!up) {
                 client_.Disconnect();
-                UpdateLinkVisual();
             }
+            // Never call UpdateLinkVisual() / DisplayLockGuard(2000 ms) inside the
+            // 4 KiB sys_evt callback; coalesce asynchronously onto the main loop (P2-1).
+            RequestLinkVisualRefresh();
         });
 
         // Generous 12 KiB stack so eager PNG (lodepng) & Baseline JPEG (tjpgd) decoding
@@ -264,6 +266,7 @@ public:
                         HandleLocalCameraCapturePress();
                         break;
                     case UiActionKind::kUserActivity:
+                    case UiActionKind::kRefreshLinkVisual:
                     case UiActionKind::kPersistRotation:
                     case UiActionKind::kPersistPage:
                     case UiActionKind::kPersistBrightness:
@@ -300,6 +303,9 @@ public:
             }
             if (pending_user_activity_.exchange(false, std::memory_order_acq_rel)) {
                 board_->NotifyUserActivity();
+            }
+            if (pending_link_visual_refresh_.exchange(false, std::memory_order_acq_rel)) {
+                UpdateLinkVisual();
             }
             wifi_.PollPendingPortal();
 
@@ -344,6 +350,7 @@ private:
         kPersistPage,
         kPersistBrightness,
         kPersistCameraFlip,
+        kRefreshLinkVisual,
     };
 
     struct UiActionEvent {
@@ -370,6 +377,12 @@ private:
         }
     }
 
+    void RequestLinkVisualRefresh() {
+        if (!pending_link_visual_refresh_.exchange(true, std::memory_order_acq_rel)) {
+            EnqueueAction(UiActionKind::kRefreshLinkVisual, 0);
+        }
+    }
+
     static void CameraTaskEntry(void* arg) {
         static_cast<GatewayApp*>(arg)->RunCameraCaptureLoop();
         vTaskDelete(nullptr);
@@ -384,7 +397,7 @@ private:
         hm::HelloDeviceDescriptor d;
         d.stable_id = device_id_;
         d.model = board_->ModelName();
-        d.firmware = hm::kGatewayVersion;
+        d.firmware = hm::GatewayVersion();
         d.capabilities = board_->Capabilities();
         d.audio_profile = board_->AudioProfile();
         d.wifi_ssid = wifi_.GetConnectedSsid();
@@ -937,6 +950,7 @@ private:
     std::atomic<int> pending_brightness_persist_{-1};
     std::atomic<int> pending_cam_flip_persist_{-1};
     std::atomic<bool> pending_user_activity_{false};
+    std::atomic<bool> pending_link_visual_refresh_{false};
     std::atomic<bool> requested_full_duplex_{false};
     std::atomic<bool> core_discovered_{false};
     std::atomic<uint64_t> wake_detections_{0};
