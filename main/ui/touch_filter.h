@@ -95,7 +95,10 @@ inline bool MapTouchToDisplay(uint16_t raw_x, uint16_t raw_y, const TouchMapConf
     }
     uint16_t mx = cfg.swap_xy ? raw_y : raw_x;
     uint16_t my = cfg.swap_xy ? raw_x : raw_y;
-    if (mx >= cfg.disp_w || my >= cfg.disp_h) {
+    // Allow a small bezel overscan margin (e.g. raw_x=320..324 at bottom bezel) while
+    // still rejecting corrupt 12-bit I2C reads (such as 0x0FFF = 4095).
+    constexpr uint16_t kBezelOverscanPx = 32;
+    if (mx >= cfg.disp_w + kBezelOverscanPx || my >= cfg.disp_h + kBezelOverscanPx) {
         return false;
     }
     if (cfg.cal_x_max > cfg.cal_x_min) {
@@ -106,6 +109,8 @@ inline bool MapTouchToDisplay(uint16_t raw_x, uint16_t raw_y, const TouchMapConf
              span / 2) /
             span;
         mx = static_cast<uint16_t>(std::clamp<int32_t>(scaled, 0, max_out));
+    } else if (mx >= cfg.disp_w) {
+        mx = static_cast<uint16_t>(cfg.disp_w - 1U);
     }
     if (cfg.cal_y_max > cfg.cal_y_min) {
         const int32_t span = static_cast<int32_t>(cfg.cal_y_max - cfg.cal_y_min);
@@ -115,6 +120,8 @@ inline bool MapTouchToDisplay(uint16_t raw_x, uint16_t raw_y, const TouchMapConf
              span / 2) /
             span;
         my = static_cast<uint16_t>(std::clamp<int32_t>(scaled, 0, max_out));
+    } else if (my >= cfg.disp_h) {
+        my = static_cast<uint16_t>(cfg.disp_h - 1U);
     }
     if (cfg.mirror_x) {
         mx = static_cast<uint16_t>((cfg.disp_w - 1U) - mx);

@@ -40,26 +40,28 @@ int main() {
         nav.RestoreFromNvs(255);
         assert(nav.page() == hm::FiveScreenPage::kAnimeTheater);
 
-        // Swipe threshold: |dx| >= 56 && |dx| * 2 > |dy| * 3
-        assert(hm::FiveScreenNav::ClassifySwipe(-55, 0) == hm::FiveScreenNav::SwipeDir::kNone);
-        assert(hm::FiveScreenNav::ClassifySwipe(55, 0) == hm::FiveScreenNav::SwipeDir::kNone);
-        assert(hm::FiveScreenNav::ClassifySwipe(-56, 0) == hm::FiveScreenNav::SwipeDir::kNext);
-        assert(hm::FiveScreenNav::ClassifySwipe(56, 0) == hm::FiveScreenNav::SwipeDir::kPrev);
-        // |dx| == |dy| * 1.5 (60 * 2 == 40 * 3 = 120) must be rejected (not strictly >)
-        assert(hm::FiveScreenNav::ClassifySwipe(-60, 40) == hm::FiveScreenNav::SwipeDir::kNone);
-        assert(hm::FiveScreenNav::ClassifySwipe(-61, 40) == hm::FiveScreenNav::SwipeDir::kNext);
-        // 56 * 2 = 112 > 37 * 3 = 111
-        assert(hm::FiveScreenNav::ClassifySwipe(56, 37) == hm::FiveScreenNav::SwipeDir::kPrev);
-        assert(hm::FiveScreenNav::ClassifySwipe(56, 38) == hm::FiveScreenNav::SwipeDir::kNone);
+        // Swipe threshold: |dx| >= 36 && |dx| * 4 > |dy| * 5 (|dx| > 1.25 * |dy|)
+        assert(hm::FiveScreenNav::ClassifySwipe(-35, 0) == hm::FiveScreenNav::SwipeDir::kNone);
+        assert(hm::FiveScreenNav::ClassifySwipe(35, 0) == hm::FiveScreenNav::SwipeDir::kNone);
+        assert(hm::FiveScreenNav::ClassifySwipe(-36, 0) == hm::FiveScreenNav::SwipeDir::kNext);
+        assert(hm::FiveScreenNav::ClassifySwipe(36, 0) == hm::FiveScreenNav::SwipeDir::kPrev);
+        // |dx| == |dy| * 1.25 (50 * 4 == 40 * 5 = 200) must be rejected (not strictly >)
+        assert(hm::FiveScreenNav::ClassifySwipe(-50, 40) == hm::FiveScreenNav::SwipeDir::kNone);
+        assert(hm::FiveScreenNav::ClassifySwipe(-51, 40) == hm::FiveScreenNav::SwipeDir::kNext);
+        // Natural diagonal thumb swipe (-60, 40) now passes (240 > 200)
+        assert(hm::FiveScreenNav::ClassifySwipe(-60, 40) == hm::FiveScreenNav::SwipeDir::kNext);
+        // 36 * 4 = 144 > 28 * 5 = 140; 36 * 4 = 144 <= 29 * 5 = 145
+        assert(hm::FiveScreenNav::ClassifySwipe(36, 28) == hm::FiveScreenNav::SwipeDir::kPrev);
+        assert(hm::FiveScreenNav::ClassifySwipe(36, 29) == hm::FiveScreenNav::SwipeDir::kNone);
 
         // First swipe at now_ms == 0 must succeed (has_switched_ flag check)
         assert(nav.HandleSwipe(-60, 0, 0));
         assert(nav.page() == hm::FiveScreenPage::kAnimePop);
 
-        // 280 ms debounce
-        assert(!nav.HandleSwipe(-60, 0, 279));
+        // 180 ms debounce
+        assert(!nav.HandleSwipe(-60, 0, 179));
         assert(nav.page() == hm::FiveScreenPage::kAnimePop);
-        assert(nav.HandleSwipe(-60, 0, 280));
+        assert(nav.HandleSwipe(-60, 0, 180));
         assert(nav.page() == hm::FiveScreenPage::kPaperClock);
 
         // Wrap-around 4 -> 0 and 0 -> 4

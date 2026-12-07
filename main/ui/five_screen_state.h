@@ -52,8 +52,8 @@ inline const char* FiveScreenPageName(FiveScreenPage page) {
 
 class FiveScreenNav {
 public:
-    static constexpr int32_t kMinSwipeDx = 56;
-    static constexpr uint64_t kSwipeDebounceMs = 280ULL;
+    static constexpr int32_t kMinSwipeDx = 36;
+    static constexpr uint64_t kSwipeDebounceMs = 180ULL;
 
     enum class SwipeDir : int8_t {
         kNone = 0,
@@ -70,7 +70,8 @@ public:
         if (abs_dx < static_cast<int64_t>(kMinSwipeDx)) {
             return SwipeDir::kNone;
         }
-        if ((abs_dx * 2) <= (abs_dy * 3)) {
+        // Accept natural thumb-arc horizontal swipes (|dx| > 1.25 * |dy|, ~±38.7 deg cone).
+        if ((abs_dx * 4) <= (abs_dy * 5)) {
             return SwipeDir::kNone;
         }
         return (dx < 0) ? SwipeDir::kNext : SwipeDir::kPrev;

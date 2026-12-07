@@ -96,10 +96,12 @@ public:
             lv_obj_set_style_border_color(tile, lv_color_hex(accent), 0);
             lv_obj_set_style_pad_all(tile, 0, 0);
             lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_add_flag(tile, LV_OBJ_FLAG_EVENT_BUBBLE);
             if (cb != nullptr) {
+                lv_obj_set_style_bg_color(tile, lv_color_hex(0x1E293B), LV_STATE_PRESSED);
+                lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
                 lv_obj_add_event_cb(tile, cb, LV_EVENT_CLICKED, this);
+            } else {
+                lv_obj_remove_flag(tile, LV_OBJ_FLAG_CLICKABLE);
             }
             return tile;
         };
@@ -167,7 +169,7 @@ public:
         lv_obj_set_style_text_color(bl_sub_, lv_color_hex(kAmber), 0);
         lv_label_set_text(bl_sub_, "60%");
 
-        // Tile 4: Volume Step ("音量调节" with - / + sub-buttons)
+        // Tile 4: Volume Step ("音量调节" visual card + unclipped large - / + buttons on bg_)
         tile_vol_ = make_tile(344, 156, kViolet, nullptr);
         vol_icon_ = lv_label_create(tile_vol_);
         lv_obj_set_pos(vol_icon_, 14, 12);
@@ -184,47 +186,63 @@ public:
         lv_label_set_text(vol_val_, "65%");
 
         vol_title_ = lv_label_create(tile_vol_);
-        lv_obj_set_pos(vol_title_, 14, 46);
+        lv_obj_set_pos(vol_title_, 14, 44);
         lv_obj_set_style_text_font(vol_title_, font, 0);
         lv_obj_set_style_text_color(vol_title_, lv_color_hex(0xCBD5E1), 0);
         lv_label_set_text(vol_title_, "音量调节");
 
-        vol_minus_btn_ = lv_obj_create(tile_vol_);
-        lv_obj_set_pos(vol_minus_btn_, 12, 80);
-        lv_obj_set_size(vol_minus_btn_, 44, 38);
-        lv_obj_set_style_radius(vol_minus_btn_, 8, 0);
+        // Place - / + directly on bg_ (unclipped by tile_vol_) with zero padding, generous
+        // symmetric hit targets (52x54 + 4px ext_click_area -> exact midpoint split at x=406),
+        // and visible pressed highlight.
+        vol_minus_btn_ = lv_obj_create(bg_);
+        lv_obj_set_pos(vol_minus_btn_, 350, 224);
+        lv_obj_set_size(vol_minus_btn_, 52, 54);
+        lv_obj_set_ext_click_area(vol_minus_btn_, 4);
+        lv_obj_set_style_radius(vol_minus_btn_, 10, 0);
+        lv_obj_set_style_pad_all(vol_minus_btn_, 0, 0);
         lv_obj_set_style_bg_color(vol_minus_btn_, lv_color_hex(0x1E293B), 0);
+        lv_obj_set_style_bg_color(vol_minus_btn_, lv_color_hex(0x4C1D95), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(vol_minus_btn_, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(vol_minus_btn_, 1, 0);
         lv_obj_set_style_border_color(vol_minus_btn_, lv_color_hex(kViolet), 0);
         lv_obj_remove_flag(vol_minus_btn_, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(vol_minus_btn_, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(vol_minus_btn_, LV_OBJ_FLAG_EVENT_BUBBLE);
         lv_obj_add_event_cb(vol_minus_btn_, VolDownCb, LV_EVENT_CLICKED, this);
+        lv_obj_move_foreground(vol_minus_btn_);
 
         lv_obj_t* m_lbl = lv_label_create(vol_minus_btn_);
         lv_obj_set_style_text_font(m_lbl, &lv_font_montserrat_20, 0);
         lv_obj_set_style_text_color(m_lbl, lv_color_hex(0xF8FAFC), 0);
         lv_label_set_text(m_lbl, LV_SYMBOL_MINUS);
         lv_obj_center(m_lbl);
+        lv_obj_remove_flag(m_lbl, LV_OBJ_FLAG_CLICKABLE);
 
-        vol_plus_btn_ = lv_obj_create(tile_vol_);
-        lv_obj_set_pos(vol_plus_btn_, 66, 80);
-        lv_obj_set_size(vol_plus_btn_, 44, 38);
-        lv_obj_set_style_radius(vol_plus_btn_, 8, 0);
+        vol_plus_btn_ = lv_obj_create(bg_);
+        lv_obj_set_pos(vol_plus_btn_, 410, 224);
+        lv_obj_set_size(vol_plus_btn_, 52, 54);
+        lv_obj_set_ext_click_area(vol_plus_btn_, 4);
+        lv_obj_set_style_radius(vol_plus_btn_, 10, 0);
+        lv_obj_set_style_pad_all(vol_plus_btn_, 0, 0);
         lv_obj_set_style_bg_color(vol_plus_btn_, lv_color_hex(0x1E293B), 0);
+        lv_obj_set_style_bg_color(vol_plus_btn_, lv_color_hex(0x4C1D95), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(vol_plus_btn_, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(vol_plus_btn_, 1, 0);
         lv_obj_set_style_border_color(vol_plus_btn_, lv_color_hex(kViolet), 0);
         lv_obj_remove_flag(vol_plus_btn_, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(vol_plus_btn_, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(vol_plus_btn_, LV_OBJ_FLAG_EVENT_BUBBLE);
         lv_obj_add_event_cb(vol_plus_btn_, VolUpCb, LV_EVENT_CLICKED, this);
+        lv_obj_move_foreground(vol_plus_btn_);
 
         lv_obj_t* p_lbl = lv_label_create(vol_plus_btn_);
         lv_obj_set_style_text_font(p_lbl, &lv_font_montserrat_20, 0);
         lv_obj_set_style_text_color(p_lbl, lv_color_hex(0xF8FAFC), 0);
         lv_label_set_text(p_lbl, LV_SYMBOL_PLUS);
         lv_obj_center(p_lbl);
+        lv_obj_remove_flag(p_lbl, LV_OBJ_FLAG_CLICKABLE);
 
+        prev_bar_h_.fill(-1);
+        prev_spec_energy_ = -1;
+        prev_spec_playback_ = -1;
         UpdateTilesLocked(snap);
         UpdateSpectrumLocked(snap);
     }
@@ -296,10 +314,18 @@ private:
             }
             const int32_t h = std::clamp<int32_t>(static_cast<int32_t>(std::lround(smooth_bars_[i])),
                                                   8, kMaxBarH);
-            lv_obj_set_size(bars_[i], 14, h);
-            lv_obj_set_y(bars_[i], kBaseBottomY - h);
+            if (h != prev_bar_h_[i]) {
+                prev_bar_h_[i] = h;
+                lv_obj_set_size(bars_[i], 14, h);
+                lv_obj_set_y(bars_[i], kBaseBottomY - h);
+            }
         }
-        if (spec_meta_ != nullptr) {
+        const int pb_flag = snap.audio_from_playback ? 1 : 0;
+        const int energy = static_cast<int>(snap.audio_energy);
+        if (spec_meta_ != nullptr &&
+            (pb_flag != prev_spec_playback_ || energy != prev_spec_energy_)) {
+            prev_spec_playback_ = pb_flag;
+            prev_spec_energy_ = energy;
             char mb[32];
             std::snprintf(mb, sizeof(mb), "%s · %u%%",
                           snap.audio_from_playback ? "SPK" : "MIC",
@@ -388,6 +414,9 @@ private:
     lv_obj_t* spec_meta_ = nullptr;
     lv_obj_t* bars_[8] = {};
     std::array<float, 8> smooth_bars_{};
+    std::array<int32_t, 8> prev_bar_h_{};
+    int prev_spec_energy_ = -1;
+    int prev_spec_playback_ = -1;
 
     lv_obj_t* tile_cam_ = nullptr;
     lv_obj_t* cam_icon_ = nullptr;

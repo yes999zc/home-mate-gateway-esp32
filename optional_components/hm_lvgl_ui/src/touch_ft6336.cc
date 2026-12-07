@@ -266,10 +266,18 @@ bool InitChdTouch(i2c_master_bus_handle_t bus, lv_display_t* disp,
                 lvgl_port_touch_cfg_t lcfg = {};
                 lcfg.disp = disp;
                 lcfg.handle = tp;
-                if (lvgl_port_add_touch(&lcfg) != nullptr) {
+                if (lv_indev_t* indev = lvgl_port_add_touch(&lcfg); indev != nullptr) {
+                    // Poll FT6336 at ~80 Hz (12 ms) instead of LVGL's 33 ms default so quick
+                    // horizontal page-turn flicks always capture multiple contact points.
+                    lvgl_port_lock(0);
+                    if (lv_timer_t* read_timer = lv_indev_get_read_timer(indev);
+                        read_timer != nullptr) {
+                        lv_timer_set_period(read_timer, 12);
+                    }
+                    lvgl_port_unlock();
                     ESP_LOGI(kTag,
                              "Native FT6336 ready (%ux%u, chip=0x%02X vendor=0x%02X th=0x%02X "
-                             "gmode=0x%02X, track_id filter on)",
+                             "gmode=0x%02X, poll=12ms, track_id filter on)",
                              width, height, chip_id, vendor_id, thgroup, g_mode);
                     return true;
                 }

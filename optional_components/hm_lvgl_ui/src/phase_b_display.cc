@@ -987,9 +987,6 @@ void PhaseBDisplay::IndevEventCb(lv_event_t* e) {
         lv_indev_get_point(indev, &self->swipe_start_);
         self->swipe_tracking_ = true;
         self->was_swipe_ = false;
-    } else if (code == LV_EVENT_PRESS_LOST) {
-        self->swipe_tracking_ = false;
-        self->was_swipe_ = false;
     } else if (code == LV_EVENT_RELEASED) {
         if (self->swipe_tracking_) {
             self->swipe_tracking_ = false;
@@ -1001,10 +998,11 @@ void PhaseBDisplay::IndevEventCb(lv_event_t* e) {
                 self->nav_.HandleSwipe(dx, dy, NowMs())) {
                 self->was_swipe_ = true;
                 self->SwitchToPageLocked(self->nav_.page(), true);
+                // Reset the indev so LVGL aborts indev_proc_release immediately and
+                // never dispatches LV_EVENT_SHORT_CLICKED/LV_EVENT_CLICKED to surviving
+                // persistent widgets (such as dots_bar_) after a page swipe.
                 lv_indev_stop_processing(indev);
-                // SwitchToPageLocked deletes active view children and lv_indev_stop_processing
-                // suppresses the subsequent LV_EVENT_CLICKED, so clear was_swipe_ immediately
-                // to avoid leaving a stale flag if another widget (e.g. dots_bar_) is clicked.
+                lv_indev_reset(indev, nullptr);
                 self->was_swipe_ = false;
             }
         }

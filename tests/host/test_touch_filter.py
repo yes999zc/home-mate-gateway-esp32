@@ -160,12 +160,17 @@ int main() {
         const uint16_t lv_y_bot = static_cast<uint16_t>(319U - my);
         assert(lv_y_bot >= 303 && lv_y_bot <= 308);
 
-        // Extreme bezel clamp (raw_x=30 -> y=0, raw_x=315 -> y=319) & garbage reject (raw_x=4095)
+        // Extreme bezel clamp (raw_x=30 -> y=0, raw_x=315/324 -> y=319, raw_y=482 -> x=0)
+        // & garbage reject (raw_x=4095)
         assert(MapTouchToDisplay(30, 100, cfg, &mx, &my));
         assert(static_cast<uint16_t>(319U - my) == 0);
         assert(MapTouchToDisplay(315, 100, cfg, &mx, &my));
         assert(static_cast<uint16_t>(319U - my) == 319);
+        assert(MapTouchToDisplay(324, 482, cfg, &mx, &my));
+        assert(mx == 479);
+        assert(static_cast<uint16_t>(319U - my) == 319);
         assert(!MapTouchToDisplay(4095, 100, cfg, &mx, &my));
+        assert(!MapTouchToDisplay(100, 600, cfg, &mx, &my));
     }
 
     // 3. Normal rapid user tapping (e.g. 6 quick taps of 90 ms each on same Flappy Bird spot)
