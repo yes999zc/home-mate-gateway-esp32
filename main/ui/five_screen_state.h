@@ -245,7 +245,7 @@ public:
 
     void TriggerBodyPoke(uint64_t now_ms) {
         poke_until_ms_ = now_ms + 1800ULL;
-        wink_until_ms_ = std::max(wink_until_ms_, now_ms + 1200ULL);
+        wink_until_ms_ = std::max<uint64_t>(wink_until_ms_, now_ms + 1200ULL);
     }
 
     void TriggerCaptureWink(uint64_t now_ms, uint32_t duration_ms = kWinkDurationMs) {
