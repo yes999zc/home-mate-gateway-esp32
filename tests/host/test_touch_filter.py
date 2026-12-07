@@ -30,9 +30,9 @@ void EncodeSlot(uint8_t buf[13], int slot, uint8_t event_flag, uint16_t raw_x,
     buf[base + 5] = 0x00;
 }
 
-// Inverse of default CHD TouchMapConfig (swap_xy=true, mirror_x=false, mirror_y=true, 480x320)
+// Inverse of default CHD TouchMapConfig (swap_xy=true, mirror_x=false, mirror_y=false, 480x320)
 void DisplayToRaw(uint16_t dx, uint16_t dy, uint16_t* raw_x, uint16_t* raw_y) {
-    *raw_x = static_cast<uint16_t>(319U - dy);
+    *raw_x = dy;
     *raw_y = dx;
 }
 

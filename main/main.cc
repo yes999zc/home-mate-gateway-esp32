@@ -6,7 +6,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_ota_ops.h>
@@ -69,6 +71,11 @@ void ConfirmOtaAppValidIfPending() {
 class GatewayApp {
 public:
     void Run() {
+        // Default local timezone to China Standard Time (UTC+8) so localtime_r() matches
+        // wall-clock display after Core projects UTC epoch via TimeSet.
+        setenv("TZ", "CST-8", 1);
+        tzset();
+
         esp_err_t ret = nvs_flash_init();
         if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
             ESP_ERROR_CHECK(nvs_flash_erase());

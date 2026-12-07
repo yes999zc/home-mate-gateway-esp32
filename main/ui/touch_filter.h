@@ -38,7 +38,7 @@ struct TouchMapConfig {
     uint16_t disp_h = 320;
     bool swap_xy = true;
     bool mirror_x = false;
-    bool mirror_y = true;
+    bool mirror_y = false;
 };
 
 // Parse 13 bytes read starting at FT6336 register 0x02 (TD_STATUS + 2 x 6-byte touch slots).

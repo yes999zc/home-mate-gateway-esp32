@@ -196,7 +196,7 @@ bool InitChdTouch(i2c_master_bus_handle_t bus, lv_display_t* disp,
     map_cfg.disp_h = height;
     map_cfg.swap_xy = true;
     map_cfg.mirror_x = false;
-    map_cfg.mirror_y = true;
+    map_cfg.mirror_y = false;
     s_filter.Reset();
     s_filter.SetMapConfig(map_cfg);
     s_prev_locked_notches = 0;

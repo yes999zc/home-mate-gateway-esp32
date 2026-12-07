@@ -76,20 +76,29 @@ public:
         lv_obj_set_style_border_width(top_rule_, 0, 0);
         lv_obj_remove_flag(top_rule_, LV_OBJ_FLAG_CLICKABLE);
 
-        // Oversized desk clock (HH:MM + :SS)
-        clock_hm_label_ = lv_label_create(sheet_);
-        lv_obj_set_pos(clock_hm_label_, 112, 56);
-        lv_obj_set_width(clock_hm_label_, 210);
-        lv_obj_set_style_text_align(clock_hm_label_, LV_TEXT_ALIGN_CENTER, 0);
+        // Oversized desk clock (HH:MM + :SS) — centered flex row with exact baseline alignment
+        clock_row_ = lv_obj_create(sheet_);
+        lv_obj_set_pos(clock_row_, 20, 54);
+        lv_obj_set_size(clock_row_, 440, 62);
+        lv_obj_set_style_bg_opa(clock_row_, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(clock_row_, 0, 0);
+        lv_obj_set_style_pad_all(clock_row_, 0, 0);
+        lv_obj_set_style_pad_column(clock_row_, 6, 0);
+        lv_obj_set_flex_flow(clock_row_, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(clock_row_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END,
+                              LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(clock_row_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(clock_row_, LV_OBJ_FLAG_CLICKABLE);
+
+        clock_hm_label_ = lv_label_create(clock_row_);
         lv_obj_set_style_text_font(clock_hm_label_, &lv_font_montserrat_48, 0);
         lv_obj_set_style_text_color(clock_hm_label_, lv_color_hex(kInkDark), 0);
         lv_label_set_text(clock_hm_label_, "--:--");
 
-        clock_sec_label_ = lv_label_create(sheet_);
-        lv_obj_set_pos(clock_sec_label_, 324, 78);
-        lv_obj_set_width(clock_sec_label_, 48);
+        clock_sec_label_ = lv_label_create(clock_row_);
         lv_obj_set_style_text_font(clock_sec_label_, &lv_font_montserrat_20, 0);
         lv_obj_set_style_text_color(clock_sec_label_, lv_color_hex(kInkMuted), 0);
+        lv_obj_set_style_pad_bottom(clock_sec_label_, 6, 0);
         lv_label_set_text(clock_sec_label_, ":00");
 
         // Interactive 25-minute Pomodoro card
@@ -181,6 +190,7 @@ public:
         date_label_ = nullptr;
         status_right_label_ = nullptr;
         top_rule_ = nullptr;
+        clock_row_ = nullptr;
         clock_hm_label_ = nullptr;
         clock_sec_label_ = nullptr;
         pomo_card_ = nullptr;
@@ -327,6 +337,7 @@ private:
     lv_obj_t* date_label_ = nullptr;
     lv_obj_t* status_right_label_ = nullptr;
     lv_obj_t* top_rule_ = nullptr;
+    lv_obj_t* clock_row_ = nullptr;
     lv_obj_t* clock_hm_label_ = nullptr;
     lv_obj_t* clock_sec_label_ = nullptr;
     lv_obj_t* pomo_card_ = nullptr;
