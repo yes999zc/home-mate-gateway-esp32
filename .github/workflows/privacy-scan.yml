@@ -9,6 +9,6 @@ jobs:
   privacy-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Run zero-leak privacy scanner
         run: python3 tools/privacy_scan.py
